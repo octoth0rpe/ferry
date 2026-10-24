@@ -24,6 +24,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::compress;
 use crate::config::format_duration;
 use crate::log::{AccessLogger, Pending};
 use crate::mapping::Upstream;
@@ -119,10 +120,12 @@ pub async fn handle(
     let pending = Pending::new(&req, client.peer);
     let html = wants_html(req.headers());
     let request_id = request_id(req.headers());
+    let encoding = compress::negotiate(req.headers(), compress::ENCODINGS);
+    let method = req.method().clone();
 
     // Room for the upstream connection, held until the response is done.
     let mut permit = client.limit.try_acquire();
-    let mut resp = match permit {
+    let resp = match permit {
         None => busy(html),
         Some(_) => {
             crate::child::wait_for(&route.upstream).await;
@@ -141,6 +144,7 @@ pub async fn handle(
             resp
         }
     };
+    let mut resp = compress::response(&method, encoding, resp);
     resp.headers_mut().insert(X_REQUEST_ID, request_id.clone());
     let resp = resp.map(|inner| {
         Progressed {

@@ -501,6 +501,16 @@ how many once it catches up.
 - Adds an `X-Request-Id` if the client didn't send one, passes it to the
   upstream, returns it in the response, and logs it.
 - Streams request and response bodies without buffering them.
+- Compresses responses with gzip for clients that accept it, when the
+  upstream didn't compress them already: text (but not `text/event-stream`),
+  JSON, JavaScript, XML, SVG and wasm, and not bodies known to be under 1 KB,
+  `HEAD`, `204`, `206` or `304` responses, or ones marked
+  `Cache-Control: no-transform`. Compressed responses lose `Content-Length`
+  and `Accept-Ranges`, and a strong `ETag` becomes weak. Every response that
+  could be compressed gets `Vary: Accept-Encoding`. Output is flushed
+  whenever the upstream pauses, so streamed responses arrive as they go.
+- Never decompresses. A compressed request body reaches the upstream as it
+  was sent, and `--max-body` counts the bytes as sent.
 - Talks HTTP/1.1 to upstreams, with pooled keep-alive connections.
 - Passes `Upgrade` requests (WebSockets) through, in both directions. Clients
   open WebSockets over HTTP/1.1; browsers do this automatically. An upgraded

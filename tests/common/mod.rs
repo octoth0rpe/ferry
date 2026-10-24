@@ -67,6 +67,8 @@ pub fn free_port() -> u16 {
 /// - `/echo`: the request body, streamed back
 /// - `/slow`: waits a second, then answers `slow`
 /// - `/upgrade`: 101 Switching Protocols, then echoes raw bytes
+/// - `/page?len=N&type=T&status=S&etag=E&cache-control=C&encoding=E`:
+///   [`page_body`]`(N)`, with the given status and headers (the ETag quoted)
 /// - anything else: `hello from upstream`
 async fn upstream_service(mut req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     let full = |s: String| Full::new(Bytes::from(s)).map_err(|n| match n {}).boxed();
@@ -82,6 +84,28 @@ async fn upstream_service(mut req: Request<Incoming>) -> Result<Response<Body>, 
         "/slow" => {
             tokio::time::sleep(Duration::from_secs(1)).await;
             Response::new(full("slow".into()))
+        }
+        "/page" => {
+            let mut resp = Response::builder();
+            let mut len = 0;
+            for (key, value) in req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .filter_map(|p| p.split_once('='))
+            {
+                match key {
+                    "len" => len = value.parse().unwrap(),
+                    "type" => resp = resp.header("content-type", value),
+                    "status" => resp = resp.status(value.parse::<u16>().unwrap()),
+                    "etag" => resp = resp.header("etag", format!("\"{value}\"")),
+                    "cache-control" => resp = resp.header("cache-control", value),
+                    "encoding" => resp = resp.header("content-encoding", value),
+                    _ => panic!("unknown /page parameter {key}"),
+                }
+            }
+            resp.body(full(page_body(len))).unwrap()
         }
         "/upgrade" => {
             let on_upgrade = hyper::upgrade::on(&mut req);
@@ -106,6 +130,13 @@ async fn upstream_service(mut req: Request<Incoming>) -> Result<Response<Body>, 
         _ => Response::new(full("hello from upstream".into())),
     };
     Ok(resp)
+}
+
+/// `len` bytes of text.
+pub fn page_body(len: usize) -> String {
+    let mut body = "hello from upstream\n".repeat(len / 20 + 1);
+    body.truncate(len);
+    body
 }
 
 async fn serve<S>(stream: S)

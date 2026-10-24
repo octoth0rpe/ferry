@@ -38,6 +38,8 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   so reloads swap it in place; TLS-vs-plain detection by peeking the first byte;
   idle and shutdown handling.
 - `proxy.rs`: request forwarding, headers, upgrades, error pages, body limit.
+- `compress.rs`: gzip for responses, negotiated from `Accept-Encoding`,
+  streamed and flushed whenever the upstream pauses.
 - `upstream.rs`: hyper-util pooled clients for TCP and Unix sockets.
 - `tls.rs`: cert loading and checks.
 - `ca.rs`: the local CA (the zero-config default). The root is persisted; a
@@ -74,6 +76,8 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   Config loading and `-t` collect *every* error, not just the first.
 - **Crypto backend is ring only.** Never enable aws-lc-rs in any crate
   (rustls, tokio-rustls, rcgen, quinn): it breaks easy static musl builds.
+- **Never decompress.** ferry compresses responses but never decodes a
+  request or response body, so it has no zip-bomb surface. Keep it that way.
 - MSRV is 1.88 (`rust-version` in Cargo.toml). Clippy enforces it.
 - Paths: everything in a config file resolves relative to the file's
   directory; CLI paths resolve against the starting directory (`cwd` is

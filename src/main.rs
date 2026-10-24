@@ -3,6 +3,7 @@ mod ca;
 mod check;
 mod child;
 mod cli;
+mod compress;
 mod config;
 mod daemon;
 mod date;

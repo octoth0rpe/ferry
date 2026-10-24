@@ -368,6 +368,26 @@ and closed when nothing has moved either way for
 .BR idle_timeout ,
 or when ferry shuts down.
 .PP
+Responses are compressed with gzip for clients that accept it, unless the
+upstream already set
+.BR Content\-Encoding .
+ferry compresses text (except
+.BR text/event\-stream ),
+JSON, JavaScript, XML, SVG and wasm, but not bodies known to be under 1 KB,
+HEAD, 204, 206 or 304 responses, or responses marked
+.BR "Cache\-Control: no\-transform" .
+A compressed response loses
+.B Content\-Length
+and
+.BR Accept\-Ranges ,
+and a strong
+.B ETag
+becomes weak; any response that could be compressed gets
+.BR "Vary: Accept\-Encoding" .
+Output is flushed whenever the upstream pauses, so streamed responses are
+not held up. ferry never decompresses anything: compressed request bodies
+are forwarded as they were sent.
+.PP
 Plain HTTP sent to an HTTPS port is redirected (308) to the same URL over
 HTTPS. A mapping such as
 .B 80/443:3000

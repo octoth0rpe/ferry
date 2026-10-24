@@ -12,6 +12,7 @@ readme = "README.md"
 bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_complete = "4.6.11"
+flate2 = "1.1.10"
 http = "1.5.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["http1", "http2", "server", "client"] }
