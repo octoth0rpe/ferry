@@ -10,6 +10,14 @@ fn url(port: u16, path: &str) -> String {
     format!("https://localhost:{port}{path}")
 }
 
+fn unbrotli(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    brotli::Decompressor::new(bytes, 4096)
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+
 fn gunzip(bytes: &[u8]) -> String {
     let mut out = String::new();
     flate2::read::GzDecoder::new(bytes)
@@ -52,6 +60,24 @@ async fn gzips_text_for_clients_that_accept_it() {
         assert_eq!(h["vary"], "Accept-Encoding");
         assert_eq!(h["etag"], "\"v1\"");
         assert_eq!(resp.text().await.unwrap(), page_body(5000));
+    }
+}
+
+#[tokio::test]
+async fn prefers_brotli_when_offered() {
+    let up = tcp_upstream("127.0.0.1:0").await;
+    let port = free_port();
+    let _ferry = Ferry::start(&[&format!("{port}:{up}")], port);
+    let path = "/page?len=5000&type=application/json";
+
+    for http2 in [false, true] {
+        let resp = get(port, path, Some("gzip, deflate, br, zstd"), http2).await;
+        assert_eq!(resp.headers()["content-encoding"], "br");
+        assert_eq!(unbrotli(&resp.bytes().await.unwrap()), page_body(5000));
+
+        let resp = get(port, path, Some("br;q=0, gzip"), http2).await;
+        assert_eq!(resp.headers()["content-encoding"], "gzip");
+        assert_eq!(gunzip(&resp.bytes().await.unwrap()), page_body(5000));
     }
 }
 
@@ -147,37 +173,64 @@ async fn streaming_upstream(content_type: &'static str) -> u16 {
 
 #[tokio::test]
 async fn compressed_streams_arrive_as_they_go() {
-    for (content_type, compressed) in [("text/plain", true), ("text/event-stream", false)] {
+    for (content_type, encoding) in [
+        ("text/plain", Some("gzip")),
+        ("text/plain", Some("br")),
+        ("text/event-stream", None),
+    ] {
         let up = streaming_upstream(content_type).await;
         let port = free_port();
         let _ferry = Ferry::start(&[&format!("{port}:{up}")], port);
 
         let start = Instant::now();
-        let mut resp = get(port, "/", Some("gzip"), false).await;
+        let accept = encoding.unwrap_or("gzip, br");
+        let mut resp = get(port, "/", Some(accept), false).await;
         assert_eq!(
-            resp.headers().contains_key("content-encoding"),
-            compressed,
+            resp.headers()
+                .get("content-encoding")
+                .map(|v| v.to_str().unwrap()),
+            encoding,
             "{content_type}"
         );
         let first = resp.chunk().await.unwrap().unwrap();
         assert!(
             start.elapsed() < Duration::from_millis(400),
-            "{content_type}: the first part took {:?}",
+            "{content_type} {encoding:?}: the first part took {:?}",
             start.elapsed()
         );
         let mut body = first.to_vec();
         while let Some(chunk) = resp.chunk().await.unwrap() {
             body.extend_from_slice(&chunk);
         }
-        if compressed {
-            // What arrived first decodes on its own.
+        // What arrived first decodes on its own.
+        assert_eq!(decode_partial(encoding, &first), b"first\n");
+        assert_eq!(decode(encoding, &body), "first\nsecond\n");
+    }
+}
+
+fn decode(encoding: Option<&str>, bytes: &[u8]) -> String {
+    match encoding {
+        Some("gzip") => gunzip(bytes),
+        Some("br") => unbrotli(bytes),
+        _ => String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+/// Decodes the start of a compressed stream.
+fn decode_partial(encoding: Option<&str>, bytes: &[u8]) -> Vec<u8> {
+    match encoding {
+        Some("gzip") => {
             let mut decoder = flate2::write::GzDecoder::new(Vec::new());
-            decoder.write_all(&first).unwrap();
+            decoder.write_all(bytes).unwrap();
             decoder.flush().unwrap();
-            assert_eq!(decoder.get_ref(), b"first\n");
-            assert_eq!(gunzip(&body), "first\nsecond\n");
-        } else {
-            assert_eq!(body, b"first\nsecond\n");
+            decoder.get_ref().clone()
         }
+        Some("br") => {
+            let mut decoder = brotli::DecompressorWriter::new(Vec::new(), 4096);
+            decoder.write_all(bytes).unwrap();
+            decoder.flush().unwrap();
+            decoder.get_ref().clone()
+        }
+        _ => bytes.to_vec(),
     }
 }

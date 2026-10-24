@@ -1,4 +1,4 @@
-//! Response compression for clients that accept it.
+//! Response compression, brotli or gzip, for clients that accept it.
 //!
 //! ferry only ever compresses. It never decodes a request or response body,
 //! so there's nothing for a zip bomb to aim at: a compressed request goes to
@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use brotli::CompressorWriter;
 use bytes::Bytes;
 use flate2::write::GzEncoder;
 use http::header::{
@@ -23,8 +24,12 @@ use crate::upstream::{Body, BoxError};
 
 /// Bodies known to be smaller than this aren't worth compressing.
 const MIN_SIZE: u64 = 1024;
-/// Fast, and most of the gain.
+/// Fast, and most of the gain. Brotli at quality 4 costs about what gzip
+/// does at 6, and its output is smaller; a 512 KiB window (2^19) keeps the
+/// memory each response needs modest, on both ends.
 const GZIP_LEVEL: u32 = 6;
+const BROTLI_QUALITY: u32 = 4;
+const BROTLI_WINDOW_BITS: u32 = 19;
 /// Compressed output is sent once there's this much of it, or once this much
 /// input has gone in since the last flush, even if more is ready.
 const OUTPUT_CHUNK: usize = 16 * 1024;
@@ -32,15 +37,17 @@ const INPUT_CHUNK: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
+    Brotli,
     Gzip,
 }
 
 /// The encodings ferry offers, most preferred first.
-pub const ENCODINGS: &[Encoding] = &[Encoding::Gzip];
+pub const ENCODINGS: &[Encoding] = &[Encoding::Brotli, Encoding::Gzip];
 
 impl Encoding {
     fn token(self) -> &'static str {
         match self {
+            Encoding::Brotli => "br",
             Encoding::Gzip => "gzip",
         }
     }
@@ -48,6 +55,7 @@ impl Encoding {
     /// Whether `name` in an `Accept-Encoding` means this encoding.
     fn is_named(self, name: &str) -> bool {
         match self {
+            Encoding::Brotli => name.eq_ignore_ascii_case("br"),
             Encoding::Gzip => {
                 name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip")
             }
@@ -214,12 +222,19 @@ fn weaken_etag(headers: &mut HeaderMap) {
 }
 
 enum Encoder {
+    Brotli(Box<CompressorWriter<Vec<u8>>>),
     Gzip(GzEncoder<Vec<u8>>),
 }
 
 impl Encoder {
     fn new(encoding: Encoding) -> Encoder {
         match encoding {
+            Encoding::Brotli => Encoder::Brotli(Box::new(CompressorWriter::new(
+                Vec::new(),
+                4096,
+                BROTLI_QUALITY,
+                BROTLI_WINDOW_BITS,
+            ))),
             Encoding::Gzip => Encoder::Gzip(GzEncoder::new(
                 Vec::new(),
                 flate2::Compression::new(GZIP_LEVEL),
@@ -229,6 +244,7 @@ impl Encoder {
 
     fn write(&mut self, data: &[u8]) -> io::Result<()> {
         match self {
+            Encoder::Brotli(e) => e.write_all(data),
             Encoder::Gzip(e) => e.write_all(data),
         }
     }
@@ -236,24 +252,29 @@ impl Encoder {
     /// Makes everything written so far decodable from the output.
     fn flush(&mut self) -> io::Result<()> {
         match self {
+            Encoder::Brotli(e) => e.flush(),
             Encoder::Gzip(e) => e.flush(),
         }
     }
 
     fn output_len(&self) -> usize {
         match self {
+            Encoder::Brotli(e) => e.get_ref().len(),
             Encoder::Gzip(e) => e.get_ref().len(),
         }
     }
 
     fn take_output(&mut self) -> Bytes {
         match self {
+            Encoder::Brotli(e) => Bytes::from(std::mem::take(e.get_mut())),
             Encoder::Gzip(e) => Bytes::from(std::mem::take(e.get_mut())),
         }
     }
 
     fn finish(self) -> io::Result<Bytes> {
         match self {
+            // Finishing into memory can't fail.
+            Encoder::Brotli(e) => Ok(Bytes::from(e.into_inner())),
             Encoder::Gzip(e) => e.finish().map(Bytes::from),
         }
     }
@@ -348,12 +369,19 @@ mod tests {
     #[test]
     fn negotiates_from_accept_encoding() {
         let gzip = Some(Encoding::Gzip);
-        assert_eq!(negotiate(&accept("gzip, deflate, br"), ENCODINGS), gzip);
+        let br = Some(Encoding::Brotli);
+        assert_eq!(negotiate(&accept("gzip, deflate, br, zstd"), ENCODINGS), br);
+        assert_eq!(negotiate(&accept("BR"), ENCODINGS), br);
+        assert_eq!(negotiate(&accept("br;q=0.5, gzip"), ENCODINGS), gzip);
+        assert_eq!(negotiate(&accept("br;q=0, *"), ENCODINGS), gzip);
+        assert_eq!(negotiate(&accept("gzip;q=0, *"), ENCODINGS), br);
+        assert_eq!(negotiate(&accept("gzip, deflate"), ENCODINGS), gzip);
+        assert_eq!(negotiate(&accept("br"), &[Encoding::Gzip]), None);
         assert_eq!(negotiate(&accept("GZIP;q=0.5"), ENCODINGS), gzip);
         assert_eq!(negotiate(&accept("x-gzip"), ENCODINGS), gzip);
-        assert_eq!(negotiate(&accept("*"), ENCODINGS), gzip);
+        assert_eq!(negotiate(&accept("*"), ENCODINGS), br);
         assert_eq!(negotiate(&accept("gzip;q=0"), ENCODINGS), None);
-        assert_eq!(negotiate(&accept("gzip;q=0, *"), ENCODINGS), None);
+        assert_eq!(negotiate(&accept("gzip;q=0, br;q=0, *"), ENCODINGS), None);
         assert_eq!(negotiate(&accept("*;q=0"), ENCODINGS), None);
         assert_eq!(negotiate(&accept("identity"), ENCODINGS), None);
         assert_eq!(negotiate(&accept("gzip;q=2"), ENCODINGS), None);
@@ -436,6 +464,16 @@ mod tests {
         assert!(bytes.len() < 1000, "{}", bytes.len());
         let mut out = String::new();
         flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, "x".repeat(100_000));
+
+        let resp = response(&Method::GET, Some(Encoding::Brotli), page(100_000));
+        assert_eq!(resp.headers()[CONTENT_ENCODING], "br");
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(bytes.len() < 1000, "{}", bytes.len());
+        let mut out = String::new();
+        brotli::Decompressor::new(&bytes[..], 4096)
             .read_to_string(&mut out)
             .unwrap();
         assert_eq!(out, "x".repeat(100_000));

@@ -38,7 +38,7 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   so reloads swap it in place; TLS-vs-plain detection by peeking the first byte;
   idle and shutdown handling.
 - `proxy.rs`: request forwarding, headers, upgrades, error pages, body limit.
-- `compress.rs`: gzip for responses, negotiated from `Accept-Encoding`,
+- `compress.rs`: brotli and gzip for responses, negotiated from `Accept-Encoding`,
   streamed and flushed whenever the upstream pauses.
 - `upstream.rs`: hyper-util pooled clients for TCP and Unix sockets.
 - `tls.rs`: cert loading and checks.

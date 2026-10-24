@@ -501,9 +501,10 @@ how many once it catches up.
 - Adds an `X-Request-Id` if the client didn't send one, passes it to the
   upstream, returns it in the response, and logs it.
 - Streams request and response bodies without buffering them.
-- Compresses responses with gzip for clients that accept it, when the
-  upstream didn't compress them already: text (but not `text/event-stream`),
-  JSON, JavaScript, XML, SVG and wasm, and not bodies known to be under 1 KB,
+- Compresses responses with brotli or gzip for clients that accept them
+  (brotli when a client accepts both equally), when the upstream didn't
+  compress them already: text (but not `text/event-stream`), JSON,
+  JavaScript, XML, SVG and wasm, and not bodies known to be under 1 KB,
   `HEAD`, `204`, `206` or `304` responses, or ones marked
   `Cache-Control: no-transform`. Compressed responses lose `Content-Length`
   and `Accept-Ranges`, and a strong `ETag` becomes weak. Every response that

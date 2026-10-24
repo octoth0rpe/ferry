@@ -368,8 +368,8 @@ and closed when nothing has moved either way for
 .BR idle_timeout ,
 or when ferry shuts down.
 .PP
-Responses are compressed with gzip for clients that accept it, unless the
-upstream already set
+Responses are compressed with brotli or gzip for clients that accept them
+(brotli when a client accepts both equally), unless the upstream already set
 .BR Content\-Encoding .
 ferry compresses text (except
 .BR text/event\-stream ),
