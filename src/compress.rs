@@ -45,7 +45,13 @@ pub enum Encoding {
 pub const ENCODINGS: &[Encoding] = &[Encoding::Brotli, Encoding::Gzip];
 
 impl Encoding {
-    fn token(self) -> &'static str {
+    /// The encoding with this `Content-Encoding` name, as the config file
+    /// spells it.
+    pub fn from_token(name: &str) -> Option<Encoding> {
+        ENCODINGS.iter().copied().find(|e| e.token() == name)
+    }
+
+    pub fn token(self) -> &'static str {
         match self {
             Encoding::Brotli => "br",
             Encoding::Gzip => "gzip",

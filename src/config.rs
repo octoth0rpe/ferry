@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::cli::Cli;
+use crate::compress::{self, Encoding};
 use crate::mapping::{self, Mapping, Upstream};
 
 /// A certificate chain and its private key, both PEM files.
@@ -92,6 +93,9 @@ pub struct Advanced {
     /// Give a new local CA name constraints, so it can only vouch for local
     /// names and private addresses.
     pub ca_name_constraints: bool,
+    /// The encodings responses may be compressed with, most preferred
+    /// first. Empty turns compression off.
+    pub compression: Vec<Encoding>,
 }
 
 impl Default for Advanced {
@@ -104,6 +108,7 @@ impl Default for Advanced {
             max_connections: None,
             qr_code: true,
             ca_name_constraints: true,
+            compression: compress::ENCODINGS.to_vec(),
         }
     }
 }
@@ -276,6 +281,10 @@ impl Config {
             ca_name_constraints: (self.advanced.ca_name_constraints
                 != defaults.ca_name_constraints)
                 .then_some(self.advanced.ca_name_constraints),
+            compression: (self.advanced.compression != defaults.compression).then(|| {
+                let names = self.advanced.compression.iter().map(|e| e.token().into());
+                names.collect()
+            }),
         };
         let out = OutConfig {
             cert,
@@ -387,6 +396,8 @@ struct OutAdvanced {
     qr_code: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_name_constraints: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compression: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -426,6 +437,7 @@ struct FileAdvanced {
     max_connections: Option<Spanned<toml::Value>>,
     qr_code: Option<bool>,
     ca_name_constraints: Option<bool>,
+    compression: Option<Spanned<toml::Value>>,
 }
 
 /// Reads and validates a config file. Relative paths inside it are resolved
@@ -542,6 +554,13 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             None
         }
     });
+    let compression = match adv.compression {
+        None => defaults.compression,
+        Some(v) => parse_compression(v.get_ref()).unwrap_or_else(|e| {
+            errors.push(format!("{}: compression: {e}", at(v.span())));
+            defaults.compression
+        }),
+    };
     let mut duration = |v: Option<Spanned<toml::Value>>, key: &str, default: Duration| match v {
         None => default,
         Some(v) => match value_str(v.get_ref()).and_then(|s| parse_duration(&s)) {
@@ -574,6 +593,7 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
         ca_name_constraints: adv
             .ca_name_constraints
             .unwrap_or(defaults.ca_name_constraints),
+        compression,
     };
 
     if errors.is_empty() {
@@ -600,6 +620,34 @@ fn cert_key(
 }
 
 /// Accepts a TOML integer or string and returns it as a string.
+/// A list of encoding names, such as `["br", "gzip"]`, most preferred first.
+fn parse_compression(v: &toml::Value) -> Result<Vec<Encoding>, String> {
+    let expected = || {
+        let names: Vec<String> = compress::ENCODINGS
+            .iter()
+            .map(|e| format!("\"{}\"", e.token()))
+            .collect();
+        format!(
+            "expected a list of {}, like [{}], or [] to turn compression off",
+            names.join(" and "),
+            names.join(", ")
+        )
+    };
+    let toml::Value::Array(items) = v else {
+        return Err(expected());
+    };
+    let mut encodings = Vec::new();
+    for item in items {
+        let name = item.as_str().ok_or_else(expected)?;
+        let encoding = Encoding::from_token(name)
+            .ok_or_else(|| format!("unknown encoding \"{name}\"; {}", expected()))?;
+        if !encodings.contains(&encoding) {
+            encodings.push(encoding);
+        }
+    }
+    Ok(encodings)
+}
+
 fn value_str(v: &toml::Value) -> Result<String, String> {
     match v {
         toml::Value::Integer(n) => Ok(n.to_string()),
@@ -854,6 +902,32 @@ idle_timeout = 30
     }
 
     #[test]
+    fn compression_setting() {
+        let section = |value: &str| {
+            format!("[[proxy]]\nlisten = 1\nupstream = 2\n[advanced]\ncompression = {value}\n")
+        };
+        let gzip = vec![Encoding::Gzip];
+        let (_dir, c) = load_toml(&section(r#"["gzip", "gzip"]"#), &[]);
+        assert_eq!(c.unwrap().advanced.compression, gzip);
+        let (_dir, c) = load_toml(&section("[]"), &[]);
+        assert_eq!(c.unwrap().advanced.compression, []);
+        let c = load(&["1:2"]).unwrap();
+        assert_eq!(c.advanced.compression, [Encoding::Brotli, Encoding::Gzip]);
+
+        let (_dir, r) = load_toml(&section(r#"["gzip", "zstd"]"#), &[]);
+        let e = r.unwrap_err().join("\n");
+        assert!(
+            e.ends_with(
+                r#":5: compression: unknown encoding "zstd"; expected a list of "br" and "gzip", like ["br", "gzip"], or [] to turn compression off"#
+            ),
+            "{e}"
+        );
+        let (_dir, r) = load_toml(&section("false"), &[]);
+        let e = r.unwrap_err().join("\n");
+        assert!(e.contains(":5: compression: expected a list of"), "{e}");
+    }
+
+    #[test]
     fn unknown_keys_are_rejected() {
         let (_dir, r) = load_toml("[[proxy]]\nlisten = 1\nupstream = 2\nupstraem = 3\n", &[]);
         let e = r.unwrap_err().join("\n");
@@ -954,6 +1028,7 @@ idle_timeout = "2m"
 max_connections = 500
 qr_code = false
 ca_name_constraints = false
+compression = ["gzip"]
 "#,
             &["127.0.0.1:8000:9000", "8001:app:80", "8080/8443:9001"],
         );
@@ -976,6 +1051,7 @@ ca_name_constraints = false
         assert!(printed.contains("qr_code = false"), "{printed}");
         assert!(printed.contains("max_connections = 500"), "{printed}");
         assert!(printed.contains("ca_name_constraints = false"), "{printed}");
+        assert!(printed.contains("compression = [\"gzip\"]"), "{printed}");
         assert!(!printed.contains("connect_timeout"), "{printed}");
     }
 

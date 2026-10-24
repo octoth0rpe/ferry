@@ -247,6 +247,7 @@ shutdown_grace = "10s"            # in\-flight requests on shutdown
 # max_connections = 10000         # default: from the open\-file limit
 qr_code = true                    # QR codes in the banner for phones
 ca_name_constraints = true        # limit a new local CA to local names
+compression = ["br", "gzip"]      # most preferred first; [] for none
 .RE
 .fi
 .PP
@@ -387,6 +388,15 @@ becomes weak; any response that could be compressed gets
 Output is flushed whenever the upstream pauses, so streamed responses are
 not held up. ferry never decompresses anything: compressed request bodies
 are forwarded as they were sent.
+.PP
+.B compression
+in
+.B [advanced]
+lists the encodings to use, most preferred first;
+.B compression = []
+turns compression off. An app whose pages put secrets such as CSRF tokens
+next to text an attacker controls may want it off: compressing such pages
+over TLS lets the secret be guessed from response sizes (BREACH).
 .PP
 Plain HTTP sent to an HTTPS port is redirected (308) to the same URL over
 HTTPS. A mapping such as

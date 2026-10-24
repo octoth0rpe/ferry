@@ -512,6 +512,12 @@ how many once it catches up.
   whenever the upstream pauses, so streamed responses arrive as they go.
 - Never decompresses. A compressed request body reaches the upstream as it
   was sent, and `--max-body` counts the bytes as sent.
+- `compression` under `[advanced]` lists the encodings to use, most
+  preferred first (`["br", "gzip"]`); `[]` turns compression off. You may
+  want it off if your pages put a secret, such as a CSRF token, next to text
+  an attacker controls: compressed over TLS, the secret can be guessed from
+  response sizes ([BREACH](https://www.breachattack.com/)). Masking such
+  tokens per response is the real fix.
 - Talks HTTP/1.1 to upstreams, with pooled keep-alive connections.
 - Passes `Upgrade` requests (WebSockets) through, in both directions. Clients
   open WebSockets over HTTP/1.1; browsers do this automatically. An upgraded
@@ -622,7 +628,8 @@ any configuration it:
   `CONNECT`;
 - warns when a certificate is close to expiring, at startup, on reload and
   daily;
-- answers the local CA's trust page only for private networks.
+- answers the local CA's trust page only for private networks;
+- never decompresses anything, so there's nothing to aim a zip bomb at.
 
 What's left to you:
 
@@ -679,6 +686,7 @@ What's left to you:
 | Connections open at once         | from the open-file limit               | `[advanced] max_connections`                  |
 | QR codes for phones in the banner | on, when stderr is a terminal         | `[advanced] qr_code`                          |
 | Local CA name constraints        | on (local names, private addresses)    | `[advanced] ca_name_constraints`              |
+| Response compression             | brotli, then gzip                      | `[advanced] compression`                      |
 
 ## Shell completions and man page
 

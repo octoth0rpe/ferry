@@ -160,6 +160,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
             l.max_body(config),
             adv.connect_timeout,
             adv.idle_timeout,
+            adv.compression.clone(),
         );
         listeners.push(ListenerSpec {
             key: (l.mapping.bind, l.mapping.port),

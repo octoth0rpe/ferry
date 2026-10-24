@@ -234,3 +234,40 @@ fn decode_partial(encoding: Option<&str>, bytes: &[u8]) -> Vec<u8> {
         _ => bytes.to_vec(),
     }
 }
+
+#[tokio::test]
+async fn the_config_file_chooses_encodings_and_reloads_apply() {
+    let up = tcp_upstream("127.0.0.1:0").await;
+    let port = free_port();
+    let dir = TempDir::new();
+    let path = dir.path("ferry.toml");
+    let config = |compression: &str| {
+        format!(
+            "[[proxy]]\nlisten = {port}\nupstream = {up}\n[advanced]\ncompression = {compression}\n"
+        )
+    };
+    std::fs::write(&path, config("[]")).unwrap();
+    let ferry = Ferry::start(&["-c", path.to_str().unwrap()], port);
+    let page = "/page?len=5000&type=text/plain";
+
+    let resp = get(port, page, Some("br, gzip"), false).await;
+    assert!(!resp.headers().contains_key("content-encoding"));
+    assert!(!resp.headers().contains_key("vary"));
+    assert_eq!(resp.text().await.unwrap(), page_body(5000));
+
+    // Saved the way editors do: written elsewhere, renamed over.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, config(r#"["gzip"]"#)).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let mut encoding = None;
+    for _ in 0..100 {
+        let resp = get(port, page, Some("br, gzip"), false).await;
+        encoding = resp.headers().get("content-encoding").cloned();
+        if encoding.is_some() {
+            assert_eq!(gunzip(&resp.bytes().await.unwrap()), page_body(5000));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(encoding.unwrap(), "gzip", "{}", ferry.stderr());
+}

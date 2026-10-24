@@ -60,6 +60,8 @@ pub struct Route {
     pub max_body: Option<u64>,
     pub listen_port: u16,
     connect_timeout: Duration,
+    /// Encodings to compress responses with, most preferred first.
+    compression: Vec<compress::Encoding>,
 }
 
 impl Route {
@@ -69,6 +71,7 @@ impl Route {
         max_body: Option<u64>,
         connect_timeout: Duration,
         idle_timeout: Duration,
+        compression: Vec<compress::Encoding>,
     ) -> Route {
         Route {
             base_uri: base_uri(&upstream),
@@ -77,6 +80,7 @@ impl Route {
             max_body,
             listen_port,
             connect_timeout,
+            compression,
         }
     }
 
@@ -120,7 +124,7 @@ pub async fn handle(
     let pending = Pending::new(&req, client.peer);
     let html = wants_html(req.headers());
     let request_id = request_id(req.headers());
-    let encoding = compress::negotiate(req.headers(), compress::ENCODINGS);
+    let encoding = compress::negotiate(req.headers(), &route.compression);
     let method = req.method().clone();
 
     // Room for the upstream connection, held until the response is done.
@@ -144,7 +148,12 @@ pub async fn handle(
             resp
         }
     };
-    let mut resp = compress::response(&method, encoding, resp);
+    // With compression off, responses don't vary by Accept-Encoding either.
+    let mut resp = if route.compression.is_empty() {
+        resp
+    } else {
+        compress::response(&method, encoding, resp)
+    };
     resp.headers_mut().insert(X_REQUEST_ID, request_id.clone());
     let resp = resp.map(|inner| {
         Progressed {
