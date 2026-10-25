@@ -75,9 +75,14 @@ cd ferry
 cargo install --path .
 ```
 
-This installs to `~/.cargo/bin/ferry`, which rustup puts on your `PATH`. To
-install somewhere else, pass `--root`: `cargo install --path . --root
-/usr/local` installs to `/usr/local/bin/ferry`.
+This installs to `~/.cargo/bin/ferry`, which rustup puts on your `PATH`.
+
+To install for every user on the machine, for example to run ferry as a
+dedicated service user, run `make install` instead. It builds as you, then
+copies the binary to `/usr/local/bin/ferry` and the man page to
+`/usr/local/share/man/man1/`, using `sudo` only for the copy. Set `PREFIX` to
+install elsewhere (`make install PREFIX=/opt/ferry`); `make uninstall`
+removes both.
 
 Or run `cargo build --release`; the binary is at `target/release/ferry`.
 
@@ -693,7 +698,7 @@ What's left to you:
 ```sh
 ferry --completions zsh  > ~/.zfunc/_ferry          # or bash, fish, elvish
 ferry --completions bash > /etc/bash_completion.d/ferry
-sudo install -m 644 doc/ferry.1 /usr/local/share/man/man1/   # then: man ferry
+sudo install -m 644 doc/ferry.1 /usr/local/share/man/man1/   # make install does this
 ```
 
 ## Development
