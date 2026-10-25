@@ -1,12 +1,11 @@
 mod common;
 
-use std::process::Command;
 use std::time::Duration;
 
 use common::*;
 
 fn ferry_in(dir: &TempDir, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_ferry"))
+    ferry_command()
         .args(args)
         .current_dir(&dir.0)
         .env("HOME", &dir.0)
@@ -16,11 +15,7 @@ fn ferry_in(dir: &TempDir, args: &[&str]) -> std::process::Output {
 }
 
 fn alive(pid: i32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .unwrap()
-        .success()
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
 }
 
 async fn wait_until(mut f: impl FnMut() -> bool) -> bool {
@@ -79,10 +74,7 @@ async fn daemonizes_writes_pid_file_and_keeps_relative_paths() {
         format!("access_log = \"logs/access.log\"\nerror_log = \"logs/error.log\"\npid_file = \"run/ferry.pid\"\n[[proxy]]\nlisten = {port}\nupstream = {up}\n"),
     )
     .unwrap();
-    Command::new("kill")
-        .args(["-HUP", &pid.to_string()])
-        .status()
-        .unwrap();
+    send_signal(pid as u32, "HUP");
     let mut ok = false;
     for _ in 0..100 {
         if get().await == Some(200) {
@@ -112,10 +104,7 @@ async fn daemonizes_writes_pid_file_and_keeps_relative_paths() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("already running (pid {pid}")));
 
-    Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .unwrap();
+    send_signal(pid as u32, "TERM");
     assert!(wait_until(|| !alive(pid)).await);
     assert!(wait_until(|| !dir.path("run/ferry.pid").exists()).await);
 }
@@ -140,7 +129,7 @@ fn warns_that_stdout_logs_are_discarded() {
     assert!(stderr.contains("discards the access log"), "{stderr}");
     assert!(stderr.contains("discards the error log"), "{stderr}");
     let pid = std::fs::read_to_string(dir.path("p")).unwrap();
-    Command::new("kill").arg(pid.trim()).status().unwrap();
+    send_signal(pid.trim().parse().unwrap(), "TERM");
 }
 
 #[test]

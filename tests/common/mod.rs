@@ -53,6 +53,34 @@ impl Drop for TempDir {
     }
 }
 
+/// A `Command` for the ferry binary, with no file descriptors but stdin,
+/// stdout and stderr.
+///
+/// On macOS a socket is made close-on-exec only after it's created, so one
+/// another test is creating at the moment of a spawn leaks into the child.
+/// A leaked listener keeps its port open in the wrong process: connections
+/// queue there unanswered, and are reset when that process exits.
+pub fn ferry_command() -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ferry"));
+    // SAFETY: close() is async-signal-safe. Tests never get near 4096 fds.
+    unsafe {
+        cmd.pre_exec(|| {
+            for fd in 3..4096 {
+                nix::libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
+/// Sends `sig` (such as `"HUP"`) to `pid`.
+pub fn send_signal(pid: u32, sig: &str) {
+    let sig: nix::sys::signal::Signal = format!("SIG{sig}").parse().unwrap();
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), sig).unwrap();
+}
+
 /// A port that was free a moment ago.
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -210,7 +238,7 @@ impl Ferry {
     pub fn spawn_in(home: TempDir, args: &[&str]) -> Ferry {
         let stderr_path = home.path("stderr.log");
         let stdout_path = home.path("stdout.log");
-        let child = Command::new(env!("CARGO_BIN_EXE_ferry"))
+        let child = ferry_command()
             .args(args)
             .env("HOME", &home.0)
             .env("XDG_DATA_HOME", home.path("share"))
@@ -273,10 +301,7 @@ impl Ferry {
     }
 
     pub fn signal(&self, sig: &str) {
-        Command::new("kill")
-            .args([&format!("-{sig}"), &self.child.id().to_string()])
-            .status()
-            .unwrap();
+        send_signal(self.child.id(), sig);
     }
 
     /// Waits for the process to exit; returns its exit code.
@@ -302,7 +327,7 @@ impl Drop for Ferry {
 /// Runs ferry to completion (for `-t`, `--print-config`, errors).
 pub fn run_ferry(args: &[&str]) -> (i32, String, String) {
     let home = TempDir::new();
-    let out = Command::new(env!("CARGO_BIN_EXE_ferry"))
+    let out = ferry_command()
         .args(args)
         .env("HOME", &home.0)
         .env("XDG_DATA_HOME", home.path("share"))

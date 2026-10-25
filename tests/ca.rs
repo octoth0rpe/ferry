@@ -212,7 +212,7 @@ async fn a_root_that_cant_be_used_is_left_for_a_person_to_fix() {
     assert_eq!(root_der(&ferry), root);
 
     // -t says the same.
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ferry"))
+    let out = ferry_command()
         .args(["-t", &format!("{port}:1")])
         .env("HOME", &ferry.home.0)
         .env("XDG_DATA_HOME", ferry.home.path("share"))

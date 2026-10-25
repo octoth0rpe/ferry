@@ -110,7 +110,7 @@ async fn a_log_nobody_reads_doesnt_hold_up_requests() {
     let port = free_port();
     let home = TempDir::new();
     // stdout is a pipe that's never read: it fills after 64K or so.
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ferry"))
+    let mut child = ferry_command()
         .arg(format!("{port}:{up}"))
         .env("HOME", &home.0)
         .env("XDG_DATA_HOME", home.path("share"))
