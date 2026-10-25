@@ -112,7 +112,10 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   when one turns into work, track it privately too.
 - Each milestone gets a feature branch, pushed only to `origin`. Make one
   commit per story (or per tightly coupled group), then push the branch.
-- When the milestone is done, merge it into `main`, tag the tip (`vX.Y.Z`)
+- When the milestone is done, merge it into `main`. Then make a
+  `Release X.Y.Z` commit: the version in Cargo.toml, Cargo.lock, the
+  README's banner and the man page's `.TH` line, plus a section in
+  **CHANGELOG.md** for what users will notice. Tag that commit (`vX.Y.Z`)
   and push both: `git push origin main vX.Y.Z`, then
   `git push github main vX.Y.Z`. A plain `git push github` only sends `main`
   (`remote.github.push`); never push `--tags` there. Publishing to `github`

@@ -705,6 +705,7 @@ sudo install -m 644 doc/ferry.1 /usr/local/share/man/man1/   # make install does
 
 ferry is developed in a private repository and published here at each
 release, so `main` is always the latest release, and every release is a tag.
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each one.
 
 ```sh
 cargo build

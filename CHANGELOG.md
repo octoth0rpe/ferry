@@ -1,0 +1,86 @@
+# Changelog
+
+## 0.3.0 (2026-10-25)
+
+### Added
+
+- Responses are compressed: brotli for clients that accept it, otherwise
+  gzip. Text and structured types are compressed, streamed and flushed
+  whenever the upstream pauses. ferry skips bodies that are already
+  encoded or known to be under 1 KB, server-sent events, HEAD, 204, 206
+  and 304 responses, and `Cache-Control: no-transform`.
+- `[advanced] compression` lists the encodings ferry may use, most
+  preferred first (default `["br", "gzip"]`). `[]` turns compression off,
+  for apps exposed to BREACH.
+- `[advanced] max_connections` caps the connections open at once. By
+  default it fits within the open-file limit, which ferry now raises as
+  far as it may at startup. Each upstream keeps at most 32 idle
+  connections.
+- ferry warns in the error log when a configured certificate expires
+  within 14 days or has expired: at startup, on reload and once a day.
+- `make install` installs the binary and man page for every user (default
+  `/usr/local`), building as you and using `sudo` only for the copy.
+- The README has a section on running ferry on the internet.
+
+### Changed
+
+- Timeouts are measured per request, not per socket. `idle_timeout` now
+  works for HTTP/2, and HTTP/1.1 keep-alive connections no longer close
+  after `handshake_timeout`. A request that waits `idle_timeout` for its
+  upstream with nothing moving gets a 504.
+- Upgraded connections (WebSockets) are closed once nothing has moved for
+  `idle_timeout`, and when ferry shuts down. Client sockets use TCP
+  keepalive.
+- The local CA is kept to private networks. The trust page only answers
+  loopback and private addresses (including carrier-grade NAT, such as
+  Tailscale), and only shows its trust commands on this machine. New
+  roots are named after the host alone. On a machine with a public
+  address, startup and `-t` say that internet visitors will get
+  certificate warnings.
+- A local CA that can't be loaded is no longer replaced. ferry stops and
+  says why, so devices that trust the old root keep working.
+- 502 and 504 pages name the upstream and the error only to clients on
+  this machine or a private network. Everyone else gets a request ID that
+  matches the error log.
+- ferry sets `X-Real-IP` to the client's address and drops a client's
+  `Forwarded` header.
+- `CONNECT` is refused with 405 instead of being forwarded.
+- Logs are written by their own threads through a bounded queue, so a
+  stuck log can't hold up requests. Lines beyond the queue are dropped
+  and counted.
+- The pid file is locked while ferry runs, and a symbolic link there is
+  refused.
+- When the local CA can't be written because of `HOME` (for example
+  `sudo -u` on macOS, or a service account with an unwritable home),
+  ferry explains why and lists the steps to fix it.
+- The QR codes are shown with `-d` too.
+
+### Fixed
+
+- Clients get their own HTTP version back, even when the upstream speaks
+  HTTP/1.0.
+- An upstream's 101 to a request that didn't ask to upgrade is a 502.
+- Headers named in `Connection` can no longer remove `Host` or
+  `Content-Length`.
+- A duration too long to represent in the config file is an error, not an
+  overflow.
+- rustls-webpki is updated to 0.103.16 (RUSTSEC-2026-0382).
+
+## 0.2.0 (2026-10-16)
+
+First release.
+
+- HTTPS reverse proxy from `LISTEN:UPSTREAM` mappings to TCP or Unix
+  socket upstreams, with WebSocket upgrades. Only the ports named are
+  opened; a pair like `80/443:3000` also redirects plain HTTP on 80 to
+  HTTPS on 443.
+- A local CA by default, with name constraints limiting it to local names
+  and private addresses. A trust page on its own port serves the root and
+  per-platform steps. The banner shows QR codes for phones.
+- `ferry MAPPING -- COMMAND` runs your dev server and proxies to it once
+  it's up.
+- A TOML config file (`-c`), reloaded along with certificates when they
+  change. `-t` checks a configuration and `--print-config` prints it.
+- Access and error logs with ISO 8601 UTC timestamps.
+- `-d` runs ferry in the background, with `--pid-file`.
+- Shell completions (`--completions`) and a man page.
