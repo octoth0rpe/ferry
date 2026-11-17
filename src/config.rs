@@ -14,6 +14,7 @@ use toml::Spanned;
 use crate::cli::Cli;
 use crate::compress::{self, Encoding};
 use crate::mapping::{self, Mapping, Upstream};
+use crate::rotate::Interval;
 
 /// A certificate chain and its private key, both PEM files.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -96,6 +97,11 @@ pub struct Advanced {
     /// The encodings responses may be compressed with, most preferred
     /// first. Empty turns compression off.
     pub compression: Vec<Encoding>,
+    /// How often log files are rotated; `None` leaves them alone (for
+    /// logrotate, say).
+    pub rotate_logs: Option<Interval>,
+    /// How many compressed rotated files of each log are kept.
+    pub keep_logs: usize,
 }
 
 impl Default for Advanced {
@@ -109,6 +115,8 @@ impl Default for Advanced {
             qr_code: true,
             ca_name_constraints: true,
             compression: compress::ENCODINGS.to_vec(),
+            rotate_logs: None,
+            keep_logs: 14,
         }
     }
 }
@@ -285,6 +293,9 @@ impl Config {
                 let names = self.advanced.compression.iter().map(|e| e.token().into());
                 names.collect()
             }),
+            rotate_logs: self.advanced.rotate_logs.map(|i| i.to_string()),
+            keep_logs: (self.advanced.keep_logs != defaults.keep_logs)
+                .then_some(self.advanced.keep_logs),
         };
         let out = OutConfig {
             cert,
@@ -398,6 +409,10 @@ struct OutAdvanced {
     ca_name_constraints: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     compression: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotate_logs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_logs: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -438,6 +453,8 @@ struct FileAdvanced {
     qr_code: Option<bool>,
     ca_name_constraints: Option<bool>,
     compression: Option<Spanned<toml::Value>>,
+    rotate_logs: Option<Spanned<toml::Value>>,
+    keep_logs: Option<Spanned<toml::Value>>,
 }
 
 /// Reads and validates a config file. Relative paths inside it are resolved
@@ -561,6 +578,36 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             defaults.compression
         }),
     };
+    let rotate_logs = adv.rotate_logs.as_ref().and_then(|v| {
+        let parsed = match v.get_ref() {
+            toml::Value::String(s) => Interval::parse(s),
+            _ => Err("expected a string, like \"1d\" or \"6h\"".into()),
+        };
+        parsed
+            .map_err(|e| errors.push(format!("{}: rotate_logs: {e}", at(v.span()))))
+            .ok()
+    });
+    let keep_logs = match &adv.keep_logs {
+        None => defaults.keep_logs,
+        Some(v) => match v.get_ref() {
+            toml::Value::Integer(n) if *n > 0 => {
+                if adv.rotate_logs.is_none() {
+                    errors.push(format!(
+                        "{}: keep_logs: has nothing to keep without rotate_logs; add rotate_logs = \"1d\" to rotate daily",
+                        at(v.span())
+                    ));
+                }
+                usize::try_from(*n).unwrap_or(usize::MAX)
+            }
+            _ => {
+                errors.push(format!(
+                    "{}: keep_logs: expected a whole number above 0, like 14",
+                    at(v.span())
+                ));
+                defaults.keep_logs
+            }
+        },
+    };
     let mut duration = |v: Option<Spanned<toml::Value>>, key: &str, default: Duration| match v {
         None => default,
         Some(v) => match value_str(v.get_ref()).and_then(|s| parse_duration(&s)) {
@@ -594,6 +641,8 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             .ca_name_constraints
             .unwrap_or(defaults.ca_name_constraints),
         compression,
+        rotate_logs,
+        keep_logs,
     };
 
     if errors.is_empty() {
@@ -928,6 +977,42 @@ idle_timeout = 30
     }
 
     #[test]
+    fn log_rotation_settings() {
+        let section =
+            |lines: &str| format!("[[proxy]]\nlisten = 1\nupstream = 2\n[advanced]\n{lines}\n");
+        let c = load(&["1:2"]).unwrap();
+        assert_eq!((c.advanced.rotate_logs, c.advanced.keep_logs), (None, 14));
+        let (_dir, c) = load_toml(&section("rotate_logs = \"1d\""), &[]);
+        let c = c.unwrap();
+        assert_eq!(c.advanced.rotate_logs, Some(Interval::Days(1)));
+        assert_eq!(c.advanced.keep_logs, 14);
+        let (_dir, c) = load_toml(&section("rotate_logs = \"6h\"\nkeep_logs = 3"), &[]);
+        let c = c.unwrap();
+        assert_eq!(c.advanced.rotate_logs, Some(Interval::Hours(6)));
+        assert_eq!(c.advanced.keep_logs, 3);
+
+        let (_dir, r) = load_toml(&section("rotate_logs = \"5h\"\nkeep_logs = 0"), &[]);
+        let e = r.unwrap_err();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(
+            e[0].contains(":5: rotate_logs: \"5h\" isn't an interval"),
+            "{e:?}"
+        );
+        assert!(
+            e[1].contains(":6: keep_logs: expected a whole number above 0"),
+            "{e:?}"
+        );
+        let (_dir, r) = load_toml(&section("rotate_logs = 1"), &[]);
+        assert!(r.unwrap_err()[0].contains("rotate_logs: expected a string"));
+        let (_dir, r) = load_toml(&section("keep_logs = 7"), &[]);
+        let e = r.unwrap_err().join("\n");
+        assert!(
+            e.contains(":5: keep_logs: has nothing to keep without rotate_logs"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn unknown_keys_are_rejected() {
         let (_dir, r) = load_toml("[[proxy]]\nlisten = 1\nupstream = 2\nupstraem = 3\n", &[]);
         let e = r.unwrap_err().join("\n");
@@ -1029,6 +1114,8 @@ max_connections = 500
 qr_code = false
 ca_name_constraints = false
 compression = ["gzip"]
+rotate_logs = "6h"
+keep_logs = 30
 "#,
             &["127.0.0.1:8000:9000", "8001:app:80", "8080/8443:9001"],
         );
@@ -1052,6 +1139,8 @@ compression = ["gzip"]
         assert!(printed.contains("max_connections = 500"), "{printed}");
         assert!(printed.contains("ca_name_constraints = false"), "{printed}");
         assert!(printed.contains("compression = [\"gzip\"]"), "{printed}");
+        assert!(printed.contains("rotate_logs = \"6h\""), "{printed}");
+        assert!(printed.contains("keep_logs = 30"), "{printed}");
         assert!(!printed.contains("connect_timeout"), "{printed}");
     }
 

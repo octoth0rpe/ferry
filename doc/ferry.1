@@ -248,6 +248,8 @@ shutdown_grace = "10s"            # in\-flight requests on shutdown
 qr_code = true                    # QR codes in the banner for phones
 ca_name_constraints = true        # limit a new local CA to local names
 compression = ["br", "gzip"]      # most preferred first; [] for none
+# rotate_logs = "1d"              # default: log files aren't rotated
+keep_logs = 14                    # rotated files of each log to keep
 .RE
 .fi
 .PP
@@ -258,6 +260,35 @@ ferry raises its open\-file limit as far as it may at startup.
 caps the connections open at once, to clients and upstreams together, and
 by default fits within that limit. When it's reached, new clients wait to be
 accepted, and a request that needs an upstream connection is answered 503.
+.SS Log rotation
+With
+.B rotate_logs
+set, ferry rotates the access and error logs itself whenever they go to
+files, in the foreground or with
+.BR \-d .
+It takes hours that divide a day
+.RB ( 1h ", " 2h ", " 3h ", " 4h ", " 6h ", " 8h ", " 12h )
+or whole days
+.RB ( 1d ", " 7d ),
+on boundaries counted in UTC: hours from midnight, days from 1 January 1970
+(so
+.B 7d
+rotates on Thursdays). At each boundary the file is renamed for the period
+it holds,
+.I access.log.2026\-11\-16
+(with the hour for an interval in hours,
+.IR access.log.2026\-11\-16T09 ),
+a new one is started, and the old one is compressed to
+.IR access.log.2026\-11\-16.gz .
+Compressed files beyond the newest
+.B keep_logs
+(14 by default) are deleted. Only names of that shape are ever counted or
+deleted. At startup, a log left by an earlier run with entries from an
+earlier period is renamed first, and renamed files a stopped ferry didn't
+compress are compressed. A reload applies a new interval from the next
+boundary. Use this or logrotate with
+.BR SIGUSR1 ,
+not both.
 .SH CERTIFICATES
 ferry warns in the error log about a configured certificate that expires
 within 14 days or has expired: at startup, on reload and once a day.
@@ -434,7 +465,7 @@ exits immediately.
 Reload the configuration and reopen log files.
 .TP
 .B SIGUSR1
-Reopen log files, for use after log rotation.
+Reopen log files, for use after rotation by logrotate.
 .SH ENVIRONMENT
 .TP
 .B FERRY_LOG

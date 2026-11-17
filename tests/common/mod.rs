@@ -243,6 +243,9 @@ impl Ferry {
             .env("HOME", &home.0)
             .env("XDG_DATA_HOME", home.path("share"))
             .env("NO_COLOR", "1")
+            // Log rotation reads the time from here once a test writes it
+            // (`Ferry::set_clock`); until then, the system's.
+            .env("FERRY_TEST_CLOCK", home.path("clock"))
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(&stdout_path).unwrap())
             .stderr(std::fs::File::create(&stderr_path).unwrap())
@@ -298,6 +301,11 @@ impl Ferry {
 
     pub fn stdout(&self) -> String {
         std::fs::read_to_string(&self.stdout_path).unwrap_or_default()
+    }
+
+    /// Sets the time log rotation sees, in seconds since 1970.
+    pub fn set_clock(&self, secs: i64) {
+        std::fs::write(self.home.path("clock"), secs.to_string()).unwrap();
     }
 
     pub fn signal(&self, sig: &str) {

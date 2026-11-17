@@ -59,3 +59,7 @@ upstream = 6006            # or "10.0.0.5:6006", "http://app:8080", "/run/app.so
 # compression = ["br", "gzip"]
 #                            # response encodings, most preferred first;
 #                            # [] turns compression off
+# rotate_logs = "1d"         # rotate log files every day at midnight UTC (or
+#                            # "1h" ... "12h", "7d"); default: never, for
+#                            # logrotate. Old files are gzipped beside the log
+# keep_logs   = 14           # rotated files of each log to keep

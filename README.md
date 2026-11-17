@@ -487,6 +487,25 @@ UTC with milliseconds: `2026-10-16T03:00:00.123Z`. (In `common` and
 `combined` this replaces Apache's `[16/Oct/2026:03:00:00 +0000]`, so tools
 that parse those formats need their date format set accordingly.)
 
+**Log files can rotate themselves**, which is off by default so that
+logrotate setups keep working. Turn it on in the config file:
+
+```toml
+[advanced]
+rotate_logs = "1d"   # or "1h", "2h", "3h", "4h", "6h", "8h", "12h", "7d", ...
+keep_logs   = 14     # default
+```
+
+ferry then rotates both logs whenever they go to files, in the foreground
+or with `-d`. At each boundary, counted in UTC (`1d` is midnight UTC), it
+renames the file for the period it holds (`access.log.2026-11-16`, or
+`access.log.2026-11-16T09` for an interval in hours), starts a new one, and
+gzips the old one to `access.log.2026-11-16.gz`. Then it deletes the
+compressed files beyond the newest `keep_logs`. It only ever counts or
+deletes names of that shape, so other files beside the log are safe. At
+startup, a log left over from an earlier period is rotated first. Use this
+or logrotate, not both.
+
 A log that can't keep up, such as a pipe nobody is reading, never holds up
 requests: ferry queues up to 10,000 lines for it, then drops lines and says
 how many once it catches up.
@@ -666,8 +685,9 @@ What's left to you:
 - **Keep your app private:** on a Unix socket, or bound to `127.0.0.1`. For
   the client's address, use `X-Real-IP` or the last entry of
   `X-Forwarded-For`; earlier entries come from the client.
-- **Rotate log files** with `SIGUSR1` (`postrotate systemctl kill -s USR1
-  ferry`), or leave the logs on stdout and stderr for the journal.
+- **Rotate log files** with `[advanced] rotate_logs = "1d"`, or with
+  logrotate and `SIGUSR1` (`postrotate systemctl kill -s USR1 ferry`), or
+  leave the logs on stdout and stderr for the journal.
 - **Limit connections per client** if one client using them all matters to
   you: ferry caps connections overall, not per client. Use your firewall
   (`nft` meters, `iptables` `connlimit`) or a CDN in front.
@@ -692,6 +712,7 @@ What's left to you:
 | QR codes for phones in the banner | on, when stderr is a terminal         | `[advanced] qr_code`                          |
 | Local CA name constraints        | on (local names, private addresses)    | `[advanced] ca_name_constraints`              |
 | Response compression             | brotli, then gzip                      | `[advanced] compression`                      |
+| Log file rotation                | none; keep 14 once on                  | `[advanced] rotate_logs`, `keep_logs`         |
 
 ## Shell completions and man page
 

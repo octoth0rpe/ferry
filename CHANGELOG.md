@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- ferry can rotate its log files itself: `[advanced] rotate_logs = "1d"`
+  (or hours that divide a day, or whole days) with `keep_logs = 14`. At
+  each boundary, counted in UTC, the file is renamed for its period
+  (`access.log.2026-11-16`, hourly `access.log.2026-11-16T09`), gzipped,
+  and those beyond `keep_logs` are deleted. It applies to both logs
+  whenever they go to files, in the foreground or with `-d`. Off by
+  default; use it or logrotate, not both.
+
 ## 0.3.0 (2026-10-25)
 
 ### Added

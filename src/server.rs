@@ -246,6 +246,14 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         }
     };
 
+    if config.advanced.rotate_logs.is_some() && crate::rotate::files(config).is_empty() {
+        warnings.push(
+            "rotate_logs is set, but neither log goes to a file, so there's nothing to \
+             rotate; set access_log or error_log to a file (or --access-log, --error-log)"
+                .into(),
+        );
+    }
+
     if errors.is_empty() {
         Ok(Plan {
             listeners,

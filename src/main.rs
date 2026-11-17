@@ -13,6 +13,7 @@ mod log;
 mod mapping;
 mod net;
 mod proxy;
+mod rotate;
 mod server;
 mod tls;
 mod trust;
@@ -77,6 +78,8 @@ fn start() -> ExitCode {
             false => ExitCode::FAILURE,
         };
     }
+    // Before the logs are opened, so each file holds its own period.
+    let stale = rotate_stale_logs(&config);
     if let Err(e) = log::set_error_log(&config.error_log) {
         let config::ErrorLog::File(path) = &config.error_log else {
             unreachable!("only files can fail to open")
@@ -87,6 +90,12 @@ fn start() -> ExitCode {
         )]);
     }
     log::init_error_log();
+    for note in stale {
+        match note {
+            Ok(note) => tracing::info!("{note}"),
+            Err(note) => tracing::warn!("{note}"),
+        }
+    }
     net::raise_fd_limit();
     let plan = match server::build(&config) {
         Ok(plan) => plan,
@@ -200,6 +209,10 @@ async fn run(
     let mut expiries = plan.expiries.clone();
     // Certificates are checked for expiry at startup and reload, and daily.
     let mut checked_day = date::now() / 86_400;
+    let mut rotation = rotate::Schedule::new(config.advanced.rotate_logs, rotate::now());
+    if config.advanced.rotate_logs.is_some() {
+        rotate::tidy_in_background(rotate::files(&config), config.advanced.keep_logs);
+    }
     if let Err(e) = server.apply(plan.listeners, sockets, plan.max_connections) {
         return fail(vec![e.to_string()]);
     }
@@ -237,6 +250,13 @@ async fn run(
             _ = sighup.recv() => "SIGHUP".to_string(),
             _ = sigusr1.recv() => {
                 reopen_logs(&access_log);
+                tracing::info!("reopened log files");
+                continue;
+            }
+            _ = tokio::time::sleep(rotation.wait(rotate::now())) => {
+                if let Some(stamp) = rotation.due(rotate::now()) {
+                    rotate_logs(&config, &access_log, &stamp);
+                }
                 continue;
             }
             changed = watcher.changed() => {
@@ -273,6 +293,11 @@ async fn run(
                 access_log = plan.log;
                 expiries = plan.expiries;
                 watcher.set_files(watch::files(&new_config));
+                let every = new_config.advanced.rotate_logs;
+                if rotation.set(every, rotate::now()) {
+                    let keep = new_config.advanced.keep_logs;
+                    rotate::tidy_in_background(rotate::files(&new_config), keep);
+                }
                 config = new_config;
             }
             Err(errors) => {
@@ -383,7 +408,82 @@ fn reopen_logs(access_log: &log::AccessLogger) {
     if let Err(e) = log::reopen_error_log() {
         tracing::error!("can't reopen error log: {e}");
     }
-    tracing::info!("reopened log files");
+}
+
+/// As ferry starts, renames log files an earlier run left with entries
+/// from an earlier period, if logs are rotated. Notes to log once the
+/// error log is open: `Err` for a warning.
+fn rotate_stale_logs(config: &Config) -> Vec<Result<String, String>> {
+    let Some(every) = config.advanced.rotate_logs else {
+        return Vec::new();
+    };
+    let now = rotate::now();
+    let mut notes = Vec::new();
+    for log in rotate::files(config) {
+        match rotate::rotate_stale(&log, every, now) {
+            Ok(None) => {}
+            Ok(Some(target)) => notes.push(Ok(format!(
+                "rotated {}, left by an earlier run, to {}",
+                log.display(),
+                target.display()
+            ))),
+            Err(e) => notes.push(Err(format!(
+                "can't rotate {}, left by an earlier run: {e}. This run adds to it, and rotates it at the next boundary",
+                log.display()
+            ))),
+        }
+    }
+    notes
+}
+
+/// At a boundary: renames each log file for the period it holds, reopens
+/// the logs at their paths, and compresses the old files in the
+/// background.
+fn rotate_logs(config: &Config, access_log: &log::AccessLogger, stamp: &str) {
+    let mut renamed: Vec<(PathBuf, PathBuf)> = rotate::files(config)
+        .into_iter()
+        .filter_map(|log| rotate::rename(&log, stamp).map(|target| (log, target)))
+        .collect();
+    if renamed.is_empty() {
+        return;
+    }
+    // A log that can't start again goes on in the renamed file, so that
+    // file isn't compressed: the next ferry to start compresses it.
+    let mut stuck = Vec::new();
+    if let config::AccessLog::File(path) = &config.access_log
+        && let Err(e) = access_log.reopen()
+    {
+        stuck.push((path.clone(), e));
+    }
+    if let config::ErrorLog::File(path) = &config.error_log
+        && let Err(e) = log::reopen_error_log()
+    {
+        stuck.push((path.clone(), e));
+    }
+    renamed.retain(|(log, target)| {
+        let Some((_, e)) = stuck.iter().find(|(path, _)| path == log) else {
+            return true;
+        };
+        tracing::error!(
+            "renamed {} to {}, and can't start a new one: {e}. The log goes on in {}",
+            log.display(),
+            target.display(),
+            target.display()
+        );
+        false
+    });
+    let every = config
+        .advanced
+        .rotate_logs
+        .map_or(String::new(), |i| i.to_string());
+    for (log, target) in &renamed {
+        tracing::info!(
+            "rotated {} (rotate_logs = \"{every}\"): earlier entries are in {}, compressed next",
+            log.display(),
+            rotate::compressed_name(target).display()
+        );
+    }
+    rotate::compress_in_background(renamed, config.advanced.keep_logs);
 }
 
 /// Signals held during startup; see `main`.
