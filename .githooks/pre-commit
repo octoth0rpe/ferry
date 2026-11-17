@@ -16,4 +16,9 @@ cargo test --quiet
 if ! cargo deny --log-level error fetch db >/dev/null 2>&1; then
     echo "pre-commit: couldn't refresh the advisory database; using the cached copy" >&2
 fi
+# cargo deny needs every locked crate, including ones for other targets
+# (wasm, Windows) that build and test never download.
+if ! cargo fetch --quiet >/dev/null 2>&1; then
+    echo "pre-commit: couldn't fetch crates for all targets; cargo deny may fail" >&2
+fi
 cargo deny --log-level error --offline check --hide-inclusion-graph advisories bans licenses sources
