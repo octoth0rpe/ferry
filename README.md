@@ -67,7 +67,8 @@ the QR codes do.
 
 ## Install
 
-From source, with Rust 1.88 or newer:
+From source, with Rust 1.88 or newer and a C compiler (for aws-lc, the
+cryptography library):
 
 ```sh
 git clone https://github.com/octoth0rpe/ferry.git
@@ -339,6 +340,10 @@ network, set `ca_name_constraints = false` under `[advanced]` and delete
 Don't do that on a machine the internet can reach: a CA without constraints
 can vouch for any site, so its key is worth stealing.
 
+The CA and its server certificates use ECDSA P-384 keys. A CA created by an
+older ferry keeps its P-256 key; delete it to get a P-384 one (devices will
+need to trust the new one).
+
 On every start, ferry issues a new server
 certificate from it (`server.pem` in the same directory) covering
 `localhost`, `127.0.0.1`, `::1`, your hostname (and `hostname.local`), and the
@@ -513,6 +518,11 @@ how many once it catches up.
 ## What ferry does to requests
 
 - Speaks HTTP/2 and HTTP/1.1 to clients, negotiated automatically (ALPN).
+- Speaks TLS 1.3 and 1.2, with forward-secret key exchange and AEAD ciphers
+  only. Key exchange is post-quantum when the client supports it:
+  X25519MLKEM768 for current browsers, or pure ML-KEM-1024 (CNSA 2.0) for
+  clients that ask for it. Older clients, such as Android before 10, get
+  classical ECDHE.
 - Forwards the method, path, query and headers unchanged, and keeps `Host`
   as the client sent it. `CONNECT` is refused with `405`.
 - Removes hop-by-hop headers (`Connection` and the headers it names, other

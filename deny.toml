@@ -21,9 +21,8 @@ yanked = "deny"
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    # Crypto backend is ring only: aws-lc-rs breaks easy static musl builds.
-    { crate = "aws-lc-rs", reason = "ferry uses ring; aws-lc-rs breaks static musl builds" },
-    { crate = "aws-lc-sys", reason = "ferry uses ring; aws-lc-rs breaks static musl builds" },
+    # One crypto backend, aws-lc-rs: ring has no post-quantum key exchange.
+    { crate = "ring", reason = "ferry uses aws-lc-rs only; ring has no post-quantum support" },
 ]
 
 [licenses]
@@ -35,8 +34,6 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.9
-# ring's Cargo.toml declares "Apache-2.0 AND ISC", which is what cargo deny
-# reads. (GitHub shows NOASSERTION for ring, which doesn't matter here.)
 
 [sources]
 unknown-registry = "deny"

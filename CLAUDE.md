@@ -41,7 +41,8 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
 - `compress.rs`: brotli and gzip for responses, negotiated from `Accept-Encoding`,
   streamed and flushed whenever the upstream pauses.
 - `upstream.rs`: hyper-util pooled clients for TCP and Unix sockets.
-- `tls.rs`: cert loading and checks.
+- `tls.rs`: cert loading and checks, and the crypto provider: aws-lc-rs
+  plus ML-KEM-1024, so clients choose post-quantum or classical key exchange.
 - `ca.rs`: the local CA (the zero-config default). The root is persisted; a
   server cert is issued from it on every start and reload, and again when
   the machine's names or addresses change. New roots have name constraints
@@ -74,8 +75,10 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
 
 - **Errors are for people.** They should say what's wrong and what to do.
   Config loading and `-t` collect *every* error, not just the first.
-- **Crypto backend is ring only.** Never enable aws-lc-rs in any crate
-  (rustls, tokio-rustls, rcgen, quinn): it breaks easy static musl builds.
+- **Crypto backend is aws-lc-rs only.** Never enable ring in any crate
+  (rustls, tokio-rustls, rcgen, quinn); `deny.toml` bans it. ring has no
+  post-quantum key exchange. The cost is a C compiler at build time, which
+  makes static musl builds harder; that's accepted.
 - **Never decompress.** ferry compresses responses but never decodes a
   request or response body, so it has no zip-bomb surface. Keep it that way.
 - MSRV is 1.88 (`rust-version` in Cargo.toml). Clippy enforces it.

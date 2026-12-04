@@ -290,6 +290,11 @@ boundary. Use this or logrotate with
 .BR SIGUSR1 ,
 not both.
 .SH CERTIFICATES
+ferry speaks TLS 1.3 and 1.2, with forward\-secret key exchange and AEAD
+ciphers only. Key exchange is post\-quantum when the client supports it:
+X25519MLKEM768 for current browsers, or pure ML\-KEM\-1024 (CNSA 2.0) for
+clients that ask for it; older clients get classical ECDHE.
+.PP
 ferry warns in the error log about a configured certificate that expires
 within 14 days or has expired: at startup, on reload and once a day.
 .PP
@@ -307,7 +312,9 @@ and
 It is valid for 10 years, and replaced a month before it expires. Trust it
 once on each device and every ferry on this machine works there without
 warnings. If the stored CA exists but cannot be used, ferry stops with the
-reason rather than replace it.
+reason rather than replace it. New CAs and their server certificates use
+ECDSA P\-384 keys; a CA made by an older ferry keeps its P\-256 key until it
+is deleted.
 .PP
 The CA has name constraints: it can only vouch for localhost, names ending in
 .IR .local ,

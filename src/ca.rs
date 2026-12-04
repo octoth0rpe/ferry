@@ -37,6 +37,10 @@ const ROOT_VALID_DAYS: i64 = 3650;
 /// Validity of the server certificate. Apple platforms reject TLS certs valid
 /// for more than 825 days, even locally trusted ones; 397 is the public limit.
 const SERVER_VALID_DAYS: i64 = 397;
+/// Key type for new roots and server certificates: ECDSA P-384 with SHA-384,
+/// the strongest signature every client accepts (CNSA 1.0). Roots made
+/// before ferry used P-384 keep their P-256 key.
+const KEY_ALG: &rcgen::SignatureAlgorithm = &rcgen::PKCS_ECDSA_P384_SHA384;
 
 /// Where the local CA's files live.
 #[derive(Debug, Clone)]
@@ -355,7 +359,7 @@ fn create_root(paths: &CertKey, constraints: Option<NameConstraints>) -> Result<
     set_validity(&mut params, now - 86_400, now + ROOT_VALID_DAYS * 86_400);
     let constrained = constraints.is_some();
     params.name_constraints = constraints;
-    let key = KeyPair::generate().map_err(|e| err(&e))?;
+    let key = KeyPair::generate_for(KEY_ALG).map_err(|e| err(&e))?;
     let cert = params.self_signed(&key).map_err(|e| err(&e))?;
 
     create_dir(paths)?;
@@ -394,7 +398,7 @@ fn issue(
     let now = date::now();
     let not_after = (now + SERVER_VALID_DAYS * 86_400).min(root.not_after);
     set_validity(&mut params, now - 86_400, not_after);
-    let key = KeyPair::generate().map_err(|e| err(&e))?;
+    let key = KeyPair::generate_for(KEY_ALG).map_err(|e| err(&e))?;
     let cert = params.signed_by(&key, &root.issuer).map_err(|e| err(&e))?;
 
     verify(&root.der, cert.der()).map_err(|e| {
@@ -511,7 +515,7 @@ fn cidr_contains(cidr: &CidrSubnet, ip: IpAddr) -> bool {
 
 /// SHA-256 of a certificate, as colon-separated hex bytes.
 pub fn fingerprint(der: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, der)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02X}"))

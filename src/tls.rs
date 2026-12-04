@@ -44,8 +44,21 @@ pub fn expiry(path: &Path, not_after: i64, now: i64) -> Result<Option<String>, S
     }
 }
 
+/// aws-lc-rs with every post-quantum group ferry can offer. Clients choose
+/// the group: browsers use X25519MLKEM768, and clients that ask for pure
+/// ML-KEM-1024 (CNSA 2.0) get it. Everyone else falls back to classical
+/// ECDHE, so older clients still connect.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::MLKEM1024,
+        kx_group::SECP384R1,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+    ];
+    Arc::new(provider)
 }
 
 /// Loads a PEM certificate chain and private key.
@@ -124,7 +137,7 @@ fn is_encrypted_key(path: &Path) -> bool {
 pub fn server_config(cert: &LoadedCert) -> Arc<ServerConfig> {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
+        .expect("aws-lc-rs supports the default TLS versions")
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCert(cert.key.clone())));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
