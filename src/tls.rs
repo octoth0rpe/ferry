@@ -58,7 +58,36 @@ pub fn provider() -> Arc<CryptoProvider> {
         kx_group::X25519,
         kx_group::SECP256R1,
     ];
+    // rustls already leaves non-approved cipher suites out of a FIPS
+    // provider; the groups above are ferry's own list, so filter them too.
+    if FIPS {
+        provider.kx_groups.retain(|g| g.fips());
+    }
     Arc::new(provider)
+}
+
+/// Whether this is a FIPS build (`--features fips`).
+pub const FIPS: bool = cfg!(feature = "fips");
+
+/// In a FIPS build, what stops ferry from serving with only FIPS-approved
+/// cryptography, if anything. Always `None` in other builds.
+pub fn fips_problem() -> Option<String> {
+    if !FIPS {
+        return None;
+    }
+    if let Err(e) = aws_lc_rs::try_fips_mode() {
+        return Some(format!(
+            "this is a FIPS build of ferry, but the cryptography module isn't in FIPS mode ({e})"
+        ));
+    }
+    if !provider().fips() {
+        return Some(
+            "this is a FIPS build of ferry, but its TLS settings include algorithms that \
+             aren't FIPS-approved"
+                .into(),
+        );
+    }
+    None
 }
 
 /// Loads a PEM certificate chain and private key.

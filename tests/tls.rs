@@ -15,20 +15,19 @@ async fn negotiate(
     port: u16,
     group: &'static dyn rustls::crypto::SupportedKxGroup,
     version: &'static rustls::SupportedProtocolVersion,
-) -> (NamedGroup, ProtocolVersion) {
+) -> std::io::Result<(NamedGroup, ProtocolVersion)> {
     let tcp = tokio::net::TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
         .unwrap();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config_offering(group, version)));
     let tls = connector
         .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap_or_else(|e| panic!("{:?}: {e}", group.name()));
+        .await?;
     let conn = tls.get_ref().1;
-    (
+    Ok((
         conn.negotiated_key_exchange_group().unwrap().name(),
         conn.protocol_version().unwrap(),
-    )
+    ))
 }
 
 #[tokio::test]
@@ -53,7 +52,13 @@ async fn post_quantum_key_exchange_with_a_classical_fallback() {
     ];
     for (group, version) in cases {
         let got = negotiate(port, group, version).await;
-        assert_eq!(got, (group.name(), version.version), "{:?}", group.name());
+        // A FIPS build refuses groups that aren't approved (pure X25519).
+        if cfg!(feature = "fips") && !group.fips() {
+            assert!(got.is_err(), "{:?} wasn't refused", group.name());
+        } else {
+            let got = got.unwrap_or_else(|e| panic!("{:?}: {e}", group.name()));
+            assert_eq!(got, (group.name(), version.version), "{:?}", group.name());
+        }
     }
 }
 

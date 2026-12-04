@@ -33,6 +33,11 @@ tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 
+[features]
+# A FIPS build: aws-lc-rs uses the FIPS-validated AWS-LC module and rustls
+# offers only FIPS-approved algorithms. Needs CMake and Go to build.
+fips = ["aws-lc-rs/fips", "rustls/fips", "tokio-rustls/fips", "rcgen/fips"]
+
 [profile.release]
 lto = true
 codegen-units = 1

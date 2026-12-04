@@ -8,6 +8,13 @@ use clap::{Parser, ValueHint};
 use crate::config::{CertKey, LogFormat};
 use crate::mapping::Mapping;
 
+/// ferry's version, marked when this is a FIPS build.
+pub const VERSION: &str = if crate::tls::FIPS {
+    concat!(env!("CARGO_PKG_VERSION"), " (FIPS)")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
+
 const AFTER_HELP: &str = "\
 Mappings (LISTEN:UPSTREAM):
   6005:6006               https on port 6005 -> http://localhost:6006
@@ -33,7 +40,7 @@ Examples:
 /// A very simple HTTPS reverse proxy.
 #[derive(Debug, Parser)]
 #[command(
-    version,
+    version = VERSION,
     about,
     override_usage = "ferry [OPTIONS] [<CERT> <KEY>] <MAPPING>... [-- <COMMAND>...]\n       ferry -c <FILE> [OPTIONS] [-- <COMMAND>...]",
     after_help = AFTER_HELP

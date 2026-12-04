@@ -21,7 +21,7 @@ pub fn render(config: &Config, plan: &Plan, color: bool, qr: bool) -> String {
         false => ("", ""),
     };
     let lan_ips = net::local_ips();
-    let mut out = format!("{bold}ferry {}{reset}\n", env!("CARGO_PKG_VERSION"));
+    let mut out = format!("{bold}ferry {}{reset}\n", crate::cli::VERSION);
 
     for l in &config.listeners {
         let m = &l.mapping;

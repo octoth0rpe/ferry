@@ -87,6 +87,22 @@ removes both.
 
 Or run `cargo build --release`; the binary is at `target/release/ferry`.
 
+### FIPS build
+
+On Linux (x86_64 or aarch64), `cargo build --release --features fips`
+builds ferry against AWS-LC's FIPS 140-3 validated module. It needs CMake
+and Go as well as a C compiler. A FIPS build offers only FIPS-approved
+algorithms: no ChaCha20-Poly1305, and no plain X25519 key exchange
+(X25519MLKEM768, ML-KEM-1024, P-256 and P-384 remain). It checks that the
+module is in FIPS mode before it starts, as does `-t`, and `ferry --version`
+says `(FIPS)`. Whether a deployment counts as FIPS-compliant also depends on
+the platform being one the module's certificate covers. On macOS the FIPS
+module only builds as a shared library, so a FIPS binary there isn't
+self-contained; use it for testing only.
+
+The FIPS module is under the OpenSSL licence as well as ISC and Apache-2.0;
+if you distribute FIPS binaries, include its acknowledgement.
+
 ## Quick start: what do you want to do?
 
 **"I want HTTPS for my dev server on port 5173."**

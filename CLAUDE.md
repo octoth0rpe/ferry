@@ -18,6 +18,7 @@ cargo test                                   # unit + end-to-end tests
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings    # must be clean
 cargo deny check                             # advisories, bans, licenses (deny.toml)
+cargo test --features fips                   # FIPS build (needs CMake and Go); when touching TLS
 ```
 
 All of these must pass before every commit. `.githooks/pre-commit` runs them;
@@ -78,7 +79,9 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
 - **Crypto backend is aws-lc-rs only.** Never enable ring in any crate
   (rustls, tokio-rustls, rcgen, quinn); `deny.toml` bans it. ring has no
   post-quantum key exchange. The cost is a C compiler at build time, which
-  makes static musl builds harder; that's accepted.
+  makes static musl builds harder; that's accepted. The `fips` feature
+  switches to AWS-LC's validated module (static on Linux only; a dylib on
+  macOS) and filters ferry's own algorithm lists with `.fips()`.
 - **Never decompress.** ferry compresses responses but never decodes a
   request or response body, so it has no zip-bomb surface. Keep it that way.
 - MSRV is 1.88 (`rust-version` in Cargo.toml). Clippy enforces it.

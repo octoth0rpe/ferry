@@ -78,6 +78,9 @@ fn start() -> ExitCode {
             false => ExitCode::FAILURE,
         };
     }
+    if let Some(e) = tls::fips_problem() {
+        return fail(vec![e]);
+    }
     // Before the logs are opened, so each file holds its own period.
     let stale = rotate_stale_logs(&config);
     if let Err(e) = log::set_error_log(&config.error_log) {

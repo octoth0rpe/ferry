@@ -19,6 +19,7 @@ pub struct Report {
 /// listen ports are free.
 pub fn check(config: &Config) -> Report {
     let mut report = Report::default();
+    report.errors.extend(tls::fips_problem());
     let now = date::now();
 
     let mut seen = HashSet::new();
