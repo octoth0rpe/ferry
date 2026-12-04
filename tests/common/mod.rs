@@ -95,8 +95,9 @@ pub fn free_port() -> u16 {
 /// - `/echo`: the request body, streamed back
 /// - `/slow`: waits a second, then answers `slow`
 /// - `/upgrade`: 101 Switching Protocols, then echoes raw bytes
-/// - `/page?len=N&type=T&status=S&etag=E&cache-control=C&encoding=E`:
-///   [`page_body`]`(N)`, with the given status and headers (the ETag quoted)
+/// - `/page?len=N&type=T&status=S&etag=E&cache-control=C&encoding=E&hsts=H`:
+///   [`page_body`]`(N)`, with the given status and headers (the ETag quoted;
+///   `hsts` as `Strict-Transport-Security`)
 /// - anything else: `hello from upstream`
 async fn upstream_service(mut req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
     let full = |s: String| Full::new(Bytes::from(s)).map_err(|n| match n {}).boxed();
@@ -130,6 +131,7 @@ async fn upstream_service(mut req: Request<Incoming>) -> Result<Response<Body>, 
                     "etag" => resp = resp.header("etag", format!("\"{value}\"")),
                     "cache-control" => resp = resp.header("cache-control", value),
                     "encoding" => resp = resp.header("content-encoding", value),
+                    "hsts" => resp = resp.header("strict-transport-security", value),
                     _ => panic!("unknown /page parameter {key}"),
                 }
             }

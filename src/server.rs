@@ -154,6 +154,16 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         };
 
         let adv = &config.advanced;
+        // HSTS sticks in browsers for every port on the host, so only on a
+        // real site: your own certificate, with plain HTTP only redirecting.
+        // Never for the local CA, where it would break other dev servers on
+        // localhost and .local names.
+        let real_site = l.cert_key(config).is_some() && l.mapping.redirect_from.is_some();
+        let hsts = adv
+            .hsts
+            .as_deref()
+            .filter(|_| real_site)
+            .map(|v| HeaderValue::from_str(v).expect("config loading checked the HSTS value"));
         let route = Route::new(
             l.mapping.upstream.clone(),
             l.mapping.port,
@@ -161,6 +171,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
             adv.connect_timeout,
             adv.idle_timeout,
             adv.compression.clone(),
+            hsts,
         );
         listeners.push(ListenerSpec {
             key: (l.mapping.bind, l.mapping.port),

@@ -102,7 +102,15 @@ pub struct Advanced {
     pub rotate_logs: Option<Interval>,
     /// How many compressed rotated files of each log are kept.
     pub keep_logs: usize,
+    /// The `Strict-Transport-Security` value for routes served with your
+    /// own certificate behind an `80/443` pair; `None` sends none.
+    pub hsts: Option<String>,
 }
+
+/// The `Strict-Transport-Security` value ferry sends by default: a year,
+/// this host only. Including subdomains or preloading commits more than
+/// ferry can know about, so that's left to the user.
+pub const DEFAULT_HSTS: &str = "max-age=31536000";
 
 impl Default for Advanced {
     fn default() -> Self {
@@ -117,6 +125,7 @@ impl Default for Advanced {
             compression: compress::ENCODINGS.to_vec(),
             rotate_logs: None,
             keep_logs: 14,
+            hsts: Some(DEFAULT_HSTS.into()),
         }
     }
 }
@@ -296,6 +305,10 @@ impl Config {
             rotate_logs: self.advanced.rotate_logs.map(|i| i.to_string()),
             keep_logs: (self.advanced.keep_logs != defaults.keep_logs)
                 .then_some(self.advanced.keep_logs),
+            hsts: (self.advanced.hsts != defaults.hsts).then(|| match &self.advanced.hsts {
+                Some(value) => toml::Value::String(value.clone()),
+                None => toml::Value::Boolean(false),
+            }),
         };
         let out = OutConfig {
             cert,
@@ -413,6 +426,8 @@ struct OutAdvanced {
     rotate_logs: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keep_logs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hsts: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -455,6 +470,7 @@ struct FileAdvanced {
     compression: Option<Spanned<toml::Value>>,
     rotate_logs: Option<Spanned<toml::Value>>,
     keep_logs: Option<Spanned<toml::Value>>,
+    hsts: Option<Spanned<toml::Value>>,
 }
 
 /// Reads and validates a config file. Relative paths inside it are resolved
@@ -608,6 +624,16 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             }
         },
     };
+    let hsts = match &adv.hsts {
+        None => defaults.hsts,
+        Some(v) => match parse_hsts(v.get_ref()) {
+            Ok(hsts) => hsts,
+            Err(e) => {
+                errors.push(format!("{}: hsts: {e}", at(v.span())));
+                defaults.hsts
+            }
+        },
+    };
     let mut duration = |v: Option<Spanned<toml::Value>>, key: &str, default: Duration| match v {
         None => default,
         Some(v) => match value_str(v.get_ref()).and_then(|s| parse_duration(&s)) {
@@ -643,6 +669,7 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
         compression,
         rotate_logs,
         keep_logs,
+        hsts,
     };
 
     if errors.is_empty() {
@@ -668,7 +695,6 @@ fn cert_key(
     }
 }
 
-/// Accepts a TOML integer or string and returns it as a string.
 /// A list of encoding names, such as `["br", "gzip"]`, most preferred first.
 fn parse_compression(v: &toml::Value) -> Result<Vec<Encoding>, String> {
     let expected = || {
@@ -697,6 +723,56 @@ fn parse_compression(v: &toml::Value) -> Result<Vec<Encoding>, String> {
     Ok(encodings)
 }
 
+/// `false`, or a `Strict-Transport-Security` value with one `max-age`.
+fn parse_hsts(v: &toml::Value) -> Result<Option<String>, String> {
+    const EXAMPLE: &str = "\"max-age=31536000; includeSubDomains\"";
+    let s = match v {
+        toml::Value::Boolean(false) => return Ok(None),
+        toml::Value::Boolean(true) => {
+            return Err(format!(
+                "ferry already sends HSTS where it's safe to, so `true` changes nothing; \
+                 remove the line, or set the header value, like {EXAMPLE}"
+            ));
+        }
+        toml::Value::String(s) => s.trim(),
+        other => {
+            return Err(format!(
+                "expected false or a header value, like {EXAMPLE}; got {}",
+                other.type_str()
+            ));
+        }
+    };
+    if http::HeaderValue::from_str(s).is_err() {
+        return Err(format!(
+            "\"{s}\" can't be sent as a header; use e.g. {EXAMPLE}"
+        ));
+    }
+    let max_ages: Vec<&str> = s
+        .split(';')
+        .filter_map(|d| {
+            let (name, value) = d.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("max-age")
+                .then_some(value.trim())
+        })
+        .collect();
+    match max_ages[..] {
+        [age] if !age.is_empty() && age.bytes().all(|b| b.is_ascii_digit()) => {
+            Ok(Some(s.to_string()))
+        }
+        [age] => Err(format!(
+            "max-age must be a whole number of seconds, not \"{age}\"; use e.g. {EXAMPLE}"
+        )),
+        [] => Err(format!(
+            "\"{s}\" has no max-age, which browsers need; add one, as in {EXAMPLE}"
+        )),
+        _ => Err(format!(
+            "\"{s}\" has more than one max-age, so browsers would ignore it; keep one, as in {EXAMPLE}"
+        )),
+    }
+}
+
+/// Accepts a TOML integer or string and returns it as a string.
 fn value_str(v: &toml::Value) -> Result<String, String> {
     match v {
         toml::Value::Integer(n) => Ok(n.to_string()),
@@ -977,6 +1053,61 @@ idle_timeout = 30
     }
 
     #[test]
+    fn hsts_setting() {
+        let section = |value: &str| {
+            format!("[[proxy]]\nlisten = 1\nupstream = 2\n[advanced]\nhsts = {value}\n")
+        };
+        let c = load(&["1:2"]).unwrap();
+        assert_eq!(c.advanced.hsts.as_deref(), Some("max-age=31536000"));
+        let (_dir, c) = load_toml(&section("false"), &[]);
+        assert_eq!(c.unwrap().advanced.hsts, None);
+        for ok in [
+            "max-age=0",
+            "max-age=63072000; includeSubDomains; preload",
+            "includeSubDomains;MAX-AGE = 600",
+        ] {
+            let (dir, c) = load_toml(&section(&format!("{ok:?}")), &[]);
+            let c = c.unwrap();
+            assert_eq!(c.advanced.hsts.as_deref(), Some(ok));
+            // --print-config keeps it.
+            let path = dir.file("printed.toml", &c.to_toml());
+            let reloaded = load(&["-c", path.to_str().unwrap()]).unwrap();
+            assert_eq!(reloaded.advanced.hsts.as_deref(), Some(ok));
+        }
+
+        let error = |value: &str| {
+            let (_dir, r) = load_toml(&section(value), &[]);
+            r.unwrap_err().join("\n")
+        };
+        let example = r#""max-age=31536000; includeSubDomains""#;
+        let e = error("true");
+        assert!(e.contains(":5: hsts: ferry already sends HSTS"), "{e}");
+        assert!(e.ends_with(&format!(
+            "remove the line, or set the header value, like {example}"
+        )));
+        let e = error("31536000");
+        assert!(
+            e.ends_with(&format!(
+                ": hsts: expected false or a header value, like {example}; got integer"
+            )),
+            "{e}"
+        );
+        let e = error(r#""includeSubDomains""#);
+        assert!(e.ends_with(&format!(r#": hsts: "includeSubDomains" has no max-age, which browsers need; add one, as in {example}"#)), "{e}");
+        for bad in ["max-age=-1", "max-age=1y", "max-age="] {
+            let e = error(&format!("{bad:?}"));
+            assert!(
+                e.contains(": hsts: max-age must be a whole number of seconds"),
+                "{bad}: {e}"
+            );
+        }
+        let e = error(r#""max-age=1; max-age=2""#);
+        assert!(e.contains("has more than one max-age"), "{e}");
+        let e = error(r#""max-age=1\u0007; a""#);
+        assert!(e.contains("can't be sent as a header"), "{e}");
+    }
+
+    #[test]
     fn log_rotation_settings() {
         let section =
             |lines: &str| format!("[[proxy]]\nlisten = 1\nupstream = 2\n[advanced]\n{lines}\n");
@@ -1116,6 +1247,7 @@ ca_name_constraints = false
 compression = ["gzip"]
 rotate_logs = "6h"
 keep_logs = 30
+hsts = false
 "#,
             &["127.0.0.1:8000:9000", "8001:app:80", "8080/8443:9001"],
         );
@@ -1141,6 +1273,7 @@ keep_logs = 30
         assert!(printed.contains("compression = [\"gzip\"]"), "{printed}");
         assert!(printed.contains("rotate_logs = \"6h\""), "{printed}");
         assert!(printed.contains("keep_logs = 30"), "{printed}");
+        assert!(printed.contains("hsts = false"), "{printed}");
         assert!(!printed.contains("connect_timeout"), "{printed}");
     }
 

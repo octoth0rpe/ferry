@@ -250,6 +250,7 @@ ca_name_constraints = true        # limit a new local CA to local names
 compression = ["br", "gzip"]      # most preferred first; [] for none
 # rotate_logs = "1d"              # default: log files aren't rotated
 keep_logs = 14                    # rotated files of each log to keep
+hsts = "max\-age=31536000"         # or false; see REQUESTS
 .RE
 .fi
 .PP
@@ -446,6 +447,25 @@ HTTPS. A mapping such as
 also listens for plain HTTP on port 80 and redirects every request to the
 same URL over HTTPS on 443; port 80 never serves the application. ferry only
 listens on the ports it is given.
+.PP
+On such a pair with a certificate of your own (not the local CA), every
+HTTPS response, error pages included, gets
+.B Strict\-Transport\-Security: max\-age=31536000
+(HSTS), telling browsers to use HTTPS for the host from then on, unless the
+upstream sent its own, which is passed on unchanged. It is never sent with
+the local CA, where it would stick to localhost and
+.I .local
+names and break other development servers, nor over plain HTTP, where
+browsers ignore it.
+.B hsts
+in
+.B [advanced]
+replaces the value, which must have a
+.B max\-age
+in seconds, as in
+.BR "hsts = \(dqmax\-age=31536000; includeSubDomains\(dq" ;
+.B hsts = false
+turns it off.
 .PP
 When an upstream cannot be reached, ferry answers 502 with a short
 explanation (HTML for browsers, plain text otherwise), or 504 if connecting

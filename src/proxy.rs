@@ -13,7 +13,8 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use bytes::Bytes;
 use http::header::{
     ACCEPT, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue,
-    PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
+    PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, STRICT_TRANSPORT_SECURITY, TE, TRAILER,
+    TRANSFER_ENCODING, UPGRADE,
 };
 use http::{HeaderMap, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{BodyExt, Full};
@@ -62,6 +63,8 @@ pub struct Route {
     connect_timeout: Duration,
     /// Encodings to compress responses with, most preferred first.
     compression: Vec<compress::Encoding>,
+    /// `Strict-Transport-Security` for responses that don't set their own.
+    hsts: Option<HeaderValue>,
 }
 
 impl Route {
@@ -72,6 +75,7 @@ impl Route {
         connect_timeout: Duration,
         idle_timeout: Duration,
         compression: Vec<compress::Encoding>,
+        hsts: Option<HeaderValue>,
     ) -> Route {
         Route {
             base_uri: base_uri(&upstream),
@@ -81,6 +85,7 @@ impl Route {
             listen_port,
             connect_timeout,
             compression,
+            hsts,
         }
     }
 
@@ -155,6 +160,12 @@ pub async fn handle(
         compress::response(&method, encoding, resp)
     };
     resp.headers_mut().insert(X_REQUEST_ID, request_id.clone());
+    // Error pages get it too; an app's own HSTS is passed on untouched.
+    if let Some(hsts) = &route.hsts {
+        resp.headers_mut()
+            .entry(STRICT_TRANSPORT_SECURITY)
+            .or_insert_with(|| hsts.clone());
+    }
     let resp = resp.map(|inner| {
         Progressed {
             inner,

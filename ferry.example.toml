@@ -63,3 +63,7 @@ upstream = 6006            # or "10.0.0.5:6006", "http://app:8080", "/run/app.so
 #                            # "1h" ... "12h", "7d"); default: never, for
 #                            # logrotate. Old files are gzipped beside the log
 # keep_logs   = 14           # rotated files of each log to keep
+# hsts = "max-age=31536000"  # Strict-Transport-Security, sent only with your
+#                            # own certificate on an HTTP/HTTPS pair such as
+#                            # "80/443", unless the app sends its own; false
+#                            # turns it off

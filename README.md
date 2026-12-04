@@ -679,6 +679,8 @@ any configuration it:
 - warns when a certificate is close to expiring, at startup, on reload and
   daily;
 - answers the local CA's trust page only for private networks;
+- sends `Strict-Transport-Security: max-age=31536000` when it serves your
+  own certificate on an HTTP/HTTPS pair (see below);
 - never decompresses anything, so there's nothing to aim a zip bomb at.
 
 What's left to you:
@@ -691,6 +693,17 @@ What's left to you:
   to be able to read the key, which certbot keeps readable by root only: a
   deploy hook (`--deploy-hook`) that copies the pair to `/etc/ferry` owned
   by that user does it.
+- **Listen on a pair**, such as `80/443:3000` (`listen = "80/443"`), so
+  plain HTTP on port 80 only redirects. With your own certificate and a
+  pair, ferry tells browsers to use HTTPS for the site from then on
+  (`Strict-Transport-Security: max-age=31536000`, HSTS), on every HTTPS
+  response including its error pages, unless your app sends its own, which
+  is passed on unchanged. Browsers remember this for a year, for every port
+  on the host, so ferry never sends it with the local CA (it would break
+  other dev servers on `localhost` and `.local` names), nor over plain HTTP,
+  where browsers ignore it. To change the value, set `hsts` under
+  `[advanced]`, such as `hsts = "max-age=31536000; includeSubDomains"`
+  (only once every subdomain serves HTTPS); `hsts = false` turns it off.
 - **Run it under a supervisor**, such as [systemd](#systemd), without `-d`.
   On top of the unit above, these lock it down further:
 
@@ -739,6 +752,7 @@ What's left to you:
 | Local CA name constraints        | on (local names, private addresses)    | `[advanced] ca_name_constraints`              |
 | Response compression             | brotli, then gzip                      | `[advanced] compression`                      |
 | Log file rotation                | none; keep 14 once on                  | `[advanced] rotate_logs`, `keep_logs`         |
+| HSTS (own certificate, `80/443`) | `max-age=31536000`                     | `[advanced] hsts`                             |
 
 ## Shell completions and man page
 
