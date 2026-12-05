@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+### Added
+
+- Post-quantum TLS. Key exchange uses X25519MLKEM768 with current
+  browsers, and pure ML-KEM-1024 (CNSA 2.0) with clients that ask for it.
+  Clients that support neither, including TLS 1.2-only ones such as
+  Android before 10, still get classical ECDHE.
+- A FIPS build: `cargo build --release --features fips` uses AWS-LC's
+  FIPS 140-3 validated module and offers only FIPS-approved algorithms
+  (no ChaCha20-Poly1305 or plain X25519). It refuses to start, and `-t`
+  reports an error, unless the module is in FIPS mode; `ferry --version`
+  says `(FIPS)`. It needs CMake and Go, and links statically on Linux
+  only. The normal build is unchanged by it.
+
+### Changed
+
+- ferry's cryptography now comes from aws-lc-rs instead of ring, so
+  building it needs a C compiler.
+- The local CA's server certificates, and any new CA, use ECDSA P-384
+  keys instead of P-256. An existing CA keeps its P-256 key, so devices
+  that trust it keep working; delete `ca.pem` and `ca-key.pem` to get a
+  P-384 one.
+
 ## 0.4.0 (2026-11-17)
 
 ### Added
