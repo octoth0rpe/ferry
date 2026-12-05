@@ -14,6 +14,11 @@
   reports an error, unless the module is in FIPS mode; `ferry --version`
   says `(FIPS)`. It needs CMake and Go, and links statically on Linux
   only. The normal build is unchanged by it.
+- HSTS on a real server: ferry sends `Strict-Transport-Security:
+  max-age=31536000` on HTTPS responses when it serves your own
+  certificate on an HTTP/HTTPS pair such as `80/443:3000`, unless your
+  app sends its own; never with the local CA. `[advanced] hsts` changes
+  the value, and `hsts = false` turns it off.
 - Certificates from Let's Encrypt with ferry running. The plain HTTP side
   of a pair such as `80/443:3000` answers ACME challenges from the files
   `certbot certonly --webroot` writes, and redirects everything else as
