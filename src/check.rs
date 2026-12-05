@@ -3,9 +3,11 @@
 use std::collections::HashSet;
 use std::os::unix::fs::FileTypeExt;
 
-use crate::config::Config;
+use nix::unistd::{AccessFlags, access};
+
+use crate::config::{AcmeWebroot, Config};
 use crate::mapping::Upstream;
-use crate::{ca, date, net, tls};
+use crate::{acme, ca, date, net, tls};
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -85,7 +87,70 @@ pub fn check(config: &Config) -> Report {
         }
     }
 
+    acme(config, &mut report);
     report
+}
+
+/// Warns when ACME challenges can't be served from the directory, or when
+/// a directory is set with nothing to serve it on. Certbot creates
+/// `.well-known/acme-challenge` in it, but not the directory itself.
+fn acme(config: &Config, report: &mut Report) {
+    let dir = match acme::webroot(config) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            let pair = config
+                .listeners
+                .iter()
+                .any(|l| l.mapping.redirect_from.is_some());
+            if let AcmeWebroot::Dir(dir) = &config.advanced.acme_webroot
+                && !pair
+            {
+                report.warnings.push(format!(
+                    "acme_webroot is set to {}, but no listener has a plain HTTP port to \
+                     serve ACME challenges on; listen on a pair such as \"80/443\", or \
+                     remove acme_webroot",
+                    dir.display()
+                ));
+            }
+            return;
+        }
+        Err(e) => {
+            report.warnings.push(e);
+            return;
+        }
+    };
+    // ferry creates its default directory when it starts; one of your own
+    // has to be there for certbot.
+    let own = matches!(config.advanced.acme_webroot, AcmeWebroot::Dir(_));
+    if own && !dir.exists() {
+        report.warnings.push(acme::missing(&dir));
+        return;
+    }
+    let challenges = dir.join(".well-known/acme-challenge");
+    for path in [&dir, &dir.join(".well-known"), &challenges] {
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Ok(meta) if !meta.is_dir() => {
+                report.warnings.push(format!(
+                    "{} isn't a directory, so ACME challenges can't be served from {}",
+                    path.display(),
+                    dir.display()
+                ));
+                return;
+            }
+            Ok(_) if access(path, AccessFlags::R_OK | AccessFlags::X_OK).is_ok() => {}
+            _ => {
+                report.warnings.push(format!(
+                    "ferry can't read {}, so ACME challenges from {} would get 404; \
+                     let the user ferry runs as read it (chmod o+rx, or chown)",
+                    path.display(),
+                    dir.display()
+                ));
+                return;
+            }
+        }
+    }
+    report.notes.push(acme::note(config, &dir));
 }
 
 impl Report {

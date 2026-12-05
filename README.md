@@ -170,9 +170,10 @@ should redirect to HTTPS on 443."**
 sudo ferry ./fullchain.pem ./privkey.pem 80/443:3000
 ```
 
-Port 80 only ever redirects; ferry opens no ports you didn't name. On Linux,
-use `CAP_NET_BIND_SERVICE` instead of `sudo`; see the
-[systemd example](#systemd).
+Port 80 redirects everything except the challenges certbot uses to prove
+the name is yours, and never reaches your app; ferry opens no ports you
+didn't name. On Linux, use `CAP_NET_BIND_SERVICE` instead of `sudo`; see
+the [systemd example](#systemd).
 
 **"Run it in the background, with logs."**
 
@@ -330,6 +331,35 @@ startup, on reload and once a day, so a renewal that stopped working doesn't
 go unnoticed. Each listener in a
 config file can have its own `cert` and `key`.
 
+**Getting and renewing a certificate with ferry running.** Let's Encrypt
+checks you control a name by fetching
+`http://NAME/.well-known/acme-challenge/TOKEN` on port 80. On the plain
+HTTP side of a pair such as `80/443:3000`, ferry answers those requests
+from `DIR/.well-known/acme-challenge/TOKEN`, which is where certbot's
+`--webroot` mode writes them, and redirects everything else as usual:
+
+```sh
+certbot certonly --webroot -w /var/lib/ferry/acme -d example.com
+```
+
+`DIR` is `acme` in ferry's data directory, beside the local CA
+(`/var/lib/ferry/acme` with the [systemd unit](#systemd)); ferry creates
+it, and logs it with the certbot command when it starts. certbot remembers
+`--webroot` and the directory, so its renewals work the same way, with no
+need to stop ferry, and ferry loads the renewed files. To use another
+directory, set `acme_webroot = "/some/dir"` under `[advanced]` (relative to
+the config file; it must exist, as certbot needs it to); `acme_webroot =
+false` turns this off, and port 80 redirects challenges too.
+
+ferry serves only what certbot writes: a name of 1 to 128 letters, digits,
+`-` and `_`, directly in `.well-known/acme-challenge`, and only a regular
+file of at most 4 KB, never through a symbolic link below `DIR`. A name
+with no such file gets `404`, so certbot's error says what went wrong;
+refused files are named in the error log. Answers are `text/plain` with
+`Cache-Control: no-store`, for any `Host`, and the access log shows them
+with upstream `acme`. A listener with no plain HTTP port (`443:3000`)
+never answers challenges.
+
 ### The local CA
 
 With no certificate configured, ferry creates its own certificate authority
@@ -457,7 +487,8 @@ ferry --print-config 443:3000 --max-body 10M > ferry.toml   # flags → config f
 
 `-t` loads the certificates and checks they match their keys and haven't
 expired; it warns if they expire within 14 days. It also warns about busy
-ports and missing Unix sockets. It has no side effects: it never generates a
+ports, missing Unix sockets, and an `acme_webroot` that's missing,
+unreadable, or has no plain HTTP port to serve it. It has no side effects: it never generates a
 certificate or creates log files.
 
 ## Reloading
@@ -694,9 +725,10 @@ What's left to you:
   deploy hook (`--deploy-hook`) that copies the pair to `/etc/ferry` owned
   by that user does it.
 - **Listen on a pair**, such as `80/443:3000` (`listen = "80/443"`), so
-  plain HTTP on port 80 only redirects. With your own certificate and a
-  pair, ferry tells browsers to use HTTPS for the site from then on
-  (`Strict-Transport-Security: max-age=31536000`, HSTS), on every HTTPS
+  plain HTTP on port 80 only redirects, apart from certbot's challenges.
+  With your own certificate and a pair, ferry tells browsers to use HTTPS
+  for the site from then on (`Strict-Transport-Security: max-age=31536000`,
+  HSTS), on every HTTPS
   response including its error pages, unless your app sends its own, which
   is passed on unchanged. Browsers remember this for a year, for every port
   on the host, so ferry never sends it with the local CA (it would break
@@ -753,6 +785,7 @@ What's left to you:
 | Response compression             | brotli, then gzip                      | `[advanced] compression`                      |
 | Log file rotation                | none; keep 14 once on                  | `[advanced] rotate_logs`, `keep_logs`         |
 | HSTS (own certificate, `80/443`) | `max-age=31536000`                     | `[advanced] hsts`                             |
+| ACME challenges (`80/443`)       | from `acme` in the data directory      | `[advanced] acme_webroot`                     |
 
 ## Shell completions and man page
 

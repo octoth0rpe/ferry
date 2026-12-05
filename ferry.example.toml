@@ -67,3 +67,9 @@ upstream = 6006            # or "10.0.0.5:6006", "http://app:8080", "/run/app.so
 #                            # own certificate on an HTTP/HTTPS pair such as
 #                            # "80/443", unless the app sends its own; false
 #                            # turns it off
+# acme_webroot = "/var/lib/ferry/acme"
+#                            # where the HTTP side of a pair such as "80/443"
+#                            # answers ACME challenges from: what certbot's
+#                            # --webroot -w takes. Default: "acme" in ferry's
+#                            # data directory, beside the local CA; false
+#                            # turns challenges off

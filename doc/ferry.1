@@ -251,6 +251,7 @@ compression = ["br", "gzip"]      # most preferred first; [] for none
 # rotate_logs = "1d"              # default: log files aren't rotated
 keep_logs = 14                    # rotated files of each log to keep
 hsts = "max\-age=31536000"         # or false; see REQUESTS
+# acme_webroot = "/srv/acme"      # default: in the data dir; or false
 .RE
 .fi
 .PP
@@ -302,6 +303,43 @@ cryptography module is in FIPS mode.
 .PP
 ferry warns in the error log about a configured certificate that expires
 within 14 days or has expired: at startup, on reload and once a day.
+.PP
+On the plain HTTP side of a pair such as
+.BR 80/443:3000 ,
+ferry answers ACME HTTP\-01 challenges, so a certificate can be issued and
+renewed with ferry running:
+.B GET
+and
+.B HEAD
+of
+.BI /.well\-known/acme\-challenge/ token
+are answered from
+.IB dir /.well\-known/acme\-challenge/ token\fR,
+which is where
+.B certbot certonly \-\-webroot \-w
+.I dir
+writes them. The directory is
+.I acme
+in the data directory below, unless
+.B acme_webroot
+in
+.B [advanced]
+names another (relative to the config file);
+.B acme_webroot = false
+turns challenges off. A token is 1 to 128 characters of letters, digits,
+.B \-
+and
+.BR _ ;
+any other path is redirected as usual. Only a regular file of at most 4 KB
+is served, never through a symbolic link below
+.IR dir ;
+a token with no such file gets 404. Responses are
+.B text/plain
+with
+.BR "Cache\-Control: no\-store" ,
+for any Host, and logged with upstream
+.BR acme .
+ferry logs the directory, and the certbot command, at startup.
 .PP
 When no certificate is configured, ferry uses its own local certificate
 authority. The CA is created on first use and kept, with its key, in
@@ -445,8 +483,10 @@ Plain HTTP sent to an HTTPS port is redirected (308) to the same URL over
 HTTPS. A mapping such as
 .B 80/443:3000
 also listens for plain HTTP on port 80 and redirects every request to the
-same URL over HTTPS on 443; port 80 never serves the application. ferry only
-listens on the ports it is given.
+same URL over HTTPS on 443, apart from ACME challenges (see
+.BR CERTIFICATES );
+port 80 never serves the application. ferry only listens on the ports it is
+given.
 .PP
 On such a pair with a certificate of your own (not the local CA), every
 HTTPS response, error pages included, gets
@@ -515,7 +555,7 @@ Any other value is ignored with a warning.
 If set, output is never coloured.
 .TP
 .BR HOME ", " XDG_DATA_HOME
-Where the local CA is kept.
+Where the local CA is kept, and ACME challenges are served from by default.
 .SH EXIT STATUS
 0 on a clean shutdown or a successful
 .BR \-t ;
@@ -533,6 +573,17 @@ A production certificate and two applications:
 .PP
 .RS
 ferry fullchain.pem privkey.pem 443:3000 8443:/run/admin.sock
+.RE
+.PP
+A public server: port 80 redirects to 443, except the challenges certbot
+puts in place to get a certificate (ferry reloads it when the files
+change):
+.PP
+.RS
+.nf
+ferry \-c ferry.toml
+certbot certonly \-\-webroot \-w /var/lib/ferry/acme \-d example.com
+.fi
 .RE
 .PP
 Turn a command line into a config file, check it, then run it in the

@@ -54,10 +54,14 @@ pub struct Paths {
 }
 
 pub fn paths() -> Result<Paths, String> {
-    let dir = dirs::data_dir()
-        .ok_or("can't find a data directory for ferry's local CA (is HOME set?)")?
-        .join("ferry");
+    let dir =
+        data_dir().ok_or("can't find a data directory for ferry's local CA (is HOME set?)")?;
     Ok(paths_in(&dir))
+}
+
+/// ferry's own directory in the data directory, where the local CA lives.
+pub fn data_dir() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("ferry"))
 }
 
 fn paths_in(dir: &Path) -> Paths {

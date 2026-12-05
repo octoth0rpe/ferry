@@ -14,6 +14,14 @@
   reports an error, unless the module is in FIPS mode; `ferry --version`
   says `(FIPS)`. It needs CMake and Go, and links statically on Linux
   only. The normal build is unchanged by it.
+- Certificates from Let's Encrypt with ferry running. The plain HTTP side
+  of a pair such as `80/443:3000` answers ACME challenges from the files
+  `certbot certonly --webroot` writes, and redirects everything else as
+  before, so certbot can issue and renew without stopping ferry. The
+  directory is `acme` in ferry's data directory, which ferry creates and
+  logs at startup with the certbot command; `[advanced] acme_webroot` sets
+  another, or `false` turns challenges off. Only small regular files with
+  token names are served, never through a symbolic link.
 
 ### Changed
 

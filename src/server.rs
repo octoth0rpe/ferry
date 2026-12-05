@@ -28,7 +28,7 @@ use crate::config::{AccessLog, Config};
 use crate::log::{AccessLogger, Pending};
 use crate::proxy::{self, Route, error_page};
 use crate::upstream::Body;
-use crate::{ca, net, tls, trust};
+use crate::{acme, ca, net, tls, trust};
 
 /// Identifies a listening socket: bind address (`None` = all) and port.
 pub type ListenKey = (Option<IpAddr>, u16);
@@ -45,6 +45,9 @@ pub struct ListenerState {
     redirect_to: Option<u16>,
     /// Set on the listener that serves the page for trusting the local CA.
     trust_page: Option<Arc<trust::Page>>,
+    /// For the HTTP side of an `80/443` mapping: where ACME challenges are
+    /// answered from, unless `acme_webroot = false`.
+    acme: Option<Arc<acme::Webroot>>,
     handshake_timeout: Duration,
     idle_timeout: Duration,
 }
@@ -93,6 +96,8 @@ pub struct Plan {
     /// The certificates configured (not the local CA's), and when each
     /// expires, for checking while ferry runs.
     pub expiries: Vec<(std::path::PathBuf, i64)>,
+    /// Where ACME challenges are served from, if anywhere.
+    pub acme_webroot: Option<std::path::PathBuf>,
 }
 
 /// Loads certificates and builds listener state for a config. Doesn't bind.
@@ -185,6 +190,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
                 redirect: config.redirect,
                 redirect_to: None,
                 trust_page: None,
+                acme: None,
                 handshake_timeout: adv.handshake_timeout,
                 idle_timeout: adv.idle_timeout,
             },
@@ -193,7 +199,21 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
     }
 
     // `80/443` mappings: plain HTTP on the first port, redirecting to the
-    // second.
+    // second, apart from ACME challenges.
+    let acme_webroot = match acme::webroot(config) {
+        Ok(Some(dir)) => {
+            warnings.extend(acme::prepare(config, &dir));
+            Some(dir)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            warnings.push(e);
+            None
+        }
+    };
+    let acme = acme_webroot
+        .clone()
+        .map(|dir| Arc::new(acme::Webroot::new(dir)));
     for l in &config.listeners {
         let m = &l.mapping;
         let Some(from) = m.redirect_from else {
@@ -208,6 +228,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
                 redirect: true,
                 redirect_to: Some(m.port),
                 trust_page: None,
+                acme: acme.clone(),
                 handshake_timeout: config.advanced.handshake_timeout,
                 idle_timeout: config.advanced.idle_timeout,
             },
@@ -233,6 +254,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
                 redirect: false,
                 redirect_to: None,
                 trust_page: Some(page),
+                acme: None,
                 handshake_timeout: config.advanced.handshake_timeout,
                 idle_timeout: config.advanced.idle_timeout,
             },
@@ -274,6 +296,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
             trust_port: None,
             max_connections,
             expiries,
+            acme_webroot,
         })
     } else {
         errors.dedup();
@@ -746,20 +769,28 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 /// Answers plain HTTP: the page for trusting the local CA on its own port,
-/// otherwise a redirect to HTTPS or a short explanation.
+/// ACME challenges on the HTTP side of a pair, otherwise a redirect to
+/// HTTPS or a short explanation.
 async fn serve_plain(stream: TcpStream, peer: SocketAddr, state: &ListenerState) {
     let redirect = state.redirect;
     let redirect_to = state.redirect_to;
     let log = state.log.clone();
     let trust_page = state.trust_page.clone();
+    let acme = state.acme.clone();
     let service = service_fn(move |req: Request<Incoming>| {
         let log = log.clone();
         let trust_page = trust_page.clone();
+        let acme = acme.clone();
         async move {
             let pending = Pending::new(&req, peer);
-            let (resp, upstream) = match trust_page {
-                Some(page) => (page.respond(&req, peer.ip()), "ferry"),
-                None => (redirect_response(&req, redirect, redirect_to), "redirect"),
+            let challenge = match &acme {
+                Some(webroot) => webroot.respond(&req).await,
+                None => None,
+            };
+            let (resp, upstream) = match (trust_page, challenge) {
+                (Some(page), _) => (page.respond(&req, peer.ip()), "ferry"),
+                (None, Some(resp)) => (resp, "acme"),
+                (None, None) => (redirect_response(&req, redirect, redirect_to), "redirect"),
             };
             let id = HeaderValue::from_static("-");
             Ok::<_, Infallible>(pending.finish(resp, log, &id, upstream.into()))

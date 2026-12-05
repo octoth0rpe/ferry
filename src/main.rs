@@ -1,3 +1,4 @@
+mod acme;
 mod banner;
 mod ca;
 mod check;
@@ -138,6 +139,9 @@ fn start() -> ExitCode {
             "created ferry's local CA ({why}): {}",
             ca.paths.root.cert.display()
         );
+    }
+    if let Some(dir) = &plan.acme_webroot {
+        tracing::info!("{}", acme::note(&config, dir));
     }
     // With a command, the banner waits until the app is listening, so it
     // lands below the app's own startup output (and survives a dev server
@@ -391,6 +395,9 @@ fn reload(cli: &Cli, cwd: &Path, server: &mut Server) -> Result<(Config, Reloade
             l.mapping.listen_display(),
             l.mapping.upstream
         );
+    }
+    if let Some(dir) = &plan.acme_webroot {
+        tracing::info!("{}", acme::note(&config, dir));
     }
     let reloaded = Reloaded {
         issued: issued(&plan),

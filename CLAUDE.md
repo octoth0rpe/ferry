@@ -56,6 +56,11 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   connections (`wait_for`, fed by `watch_startup`; up to 30s), forwards
   SIGTERM (SIGINT only when not from the terminal), exits with its status.
   The banner is printed once any upstream is up.
+- `acme.rs`: ACME HTTP-01 challenges on the HTTP side of an `80/443` pair,
+  from `acme_webroot` (default `<data dir>/acme`, created at startup).
+  Strict: a base64url token directly under the prefix, a regular file of
+  at most 4 KB, opened with `O_NOFOLLOW` component by component below the
+  webroot; anything else not token-shaped gets the redirect.
 - `trust.rs`: the trust page, plain HTTP on its own OS-picked port (a
   `Kind::Trust` listener keyed `(bind, 0)`, so reloads keep it) when the
   local CA is used; never on app ports. It serves the root, per-platform

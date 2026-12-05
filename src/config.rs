@@ -105,6 +105,18 @@ pub struct Advanced {
     /// The `Strict-Transport-Security` value for routes served with your
     /// own certificate behind an `80/443` pair; `None` sends none.
     pub hsts: Option<String>,
+    /// Where the HTTP side of an `80/443` pair serves ACME challenges from.
+    pub acme_webroot: AcmeWebroot,
+}
+
+/// The directory certbot's `--webroot` mode writes challenge files under,
+/// as `.well-known/acme-challenge/<token>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcmeWebroot {
+    /// `acme` in ferry's data directory, beside the local CA.
+    Default,
+    Dir(PathBuf),
+    Off,
 }
 
 /// The `Strict-Transport-Security` value ferry sends by default: a year,
@@ -126,6 +138,7 @@ impl Default for Advanced {
             rotate_logs: None,
             keep_logs: 14,
             hsts: Some(DEFAULT_HSTS.into()),
+            acme_webroot: AcmeWebroot::Default,
         }
     }
 }
@@ -309,6 +322,11 @@ impl Config {
                 Some(value) => toml::Value::String(value.clone()),
                 None => toml::Value::Boolean(false),
             }),
+            acme_webroot: match &self.advanced.acme_webroot {
+                AcmeWebroot::Default => None,
+                AcmeWebroot::Dir(dir) => Some(toml::Value::String(path(dir))),
+                AcmeWebroot::Off => Some(toml::Value::Boolean(false)),
+            },
         };
         let out = OutConfig {
             cert,
@@ -428,6 +446,8 @@ struct OutAdvanced {
     keep_logs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hsts: Option<toml::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acme_webroot: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -471,6 +491,7 @@ struct FileAdvanced {
     rotate_logs: Option<Spanned<toml::Value>>,
     keep_logs: Option<Spanned<toml::Value>>,
     hsts: Option<Spanned<toml::Value>>,
+    acme_webroot: Option<Spanned<toml::Value>>,
 }
 
 /// Reads and validates a config file. Relative paths inside it are resolved
@@ -634,6 +655,13 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             }
         },
     };
+    let acme_webroot = match &adv.acme_webroot {
+        None => defaults.acme_webroot,
+        Some(v) => parse_acme_webroot(v.get_ref(), &base).unwrap_or_else(|e| {
+            errors.push(format!("{}: acme_webroot: {e}", at(v.span())));
+            defaults.acme_webroot
+        }),
+    };
     let mut duration = |v: Option<Spanned<toml::Value>>, key: &str, default: Duration| match v {
         None => default,
         Some(v) => match value_str(v.get_ref()).and_then(|s| parse_duration(&s)) {
@@ -670,6 +698,7 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
         rotate_logs,
         keep_logs,
         hsts,
+        acme_webroot,
     };
 
     if errors.is_empty() {
@@ -768,6 +797,26 @@ fn parse_hsts(v: &toml::Value) -> Result<Option<String>, String> {
         )),
         _ => Err(format!(
             "\"{s}\" has more than one max-age, so browsers would ignore it; keep one, as in {EXAMPLE}"
+        )),
+    }
+}
+
+/// `false`, or a directory, relative to the config file's.
+fn parse_acme_webroot(v: &toml::Value, base: &Path) -> Result<AcmeWebroot, String> {
+    const EXAMPLE: &str = "\"/var/lib/ferry/acme\"";
+    match v {
+        toml::Value::Boolean(false) => Ok(AcmeWebroot::Off),
+        toml::Value::Boolean(true) => Err(format!(
+            "ferry already serves ACME challenges on every HTTP/HTTPS pair, so `true` \
+             changes nothing; remove the line, or set the directory, like {EXAMPLE}"
+        )),
+        toml::Value::String(s) if s.trim().is_empty() => Err(format!(
+            "expected a directory, like {EXAMPLE}, or false to turn it off"
+        )),
+        toml::Value::String(s) => Ok(AcmeWebroot::Dir(absolute(&base.join(s)))),
+        other => Err(format!(
+            "expected false or a directory, like {EXAMPLE}; got {}",
+            other.type_str()
         )),
     }
 }
@@ -1108,6 +1157,76 @@ idle_timeout = 30
     }
 
     #[test]
+    fn acme_webroot_setting() {
+        let section = |value: &str| {
+            format!(
+                "[[proxy]]\nlisten = \"1/2\"\nupstream = 3\n[advanced]\nacme_webroot = {value}\n"
+            )
+        };
+        let c = load(&["1/2:3"]).unwrap();
+        assert_eq!(c.advanced.acme_webroot, AcmeWebroot::Default);
+
+        let (dir, c) = load_toml(&section("\"/srv/acme\""), &[]);
+        let c = c.unwrap();
+        assert_eq!(
+            c.advanced.acme_webroot,
+            AcmeWebroot::Dir("/srv/acme".into())
+        );
+        let path = dir.file("printed.toml", &c.to_toml());
+        let reloaded = load(&["-c", path.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            reloaded.advanced.acme_webroot,
+            AcmeWebroot::Dir("/srv/acme".into())
+        );
+
+        // Relative to the config file, not where ferry was started.
+        let (dir, c) = load_toml(&section("\"challenges\""), &[]);
+        assert_eq!(
+            c.unwrap().advanced.acme_webroot,
+            AcmeWebroot::Dir(dir.0.join("challenges"))
+        );
+
+        let (dir, c) = load_toml(&section("false"), &[]);
+        let c = c.unwrap();
+        assert_eq!(c.advanced.acme_webroot, AcmeWebroot::Off);
+        let printed = c.to_toml();
+        assert!(printed.contains("acme_webroot = false"), "{printed}");
+        let path = dir.file("printed.toml", &printed);
+        let reloaded = load(&["-c", path.to_str().unwrap()]).unwrap();
+        assert_eq!(reloaded.advanced.acme_webroot, AcmeWebroot::Off);
+
+        let error = |value: &str| {
+            let (_dir, r) = load_toml(&section(value), &[]);
+            r.unwrap_err().join("\n")
+        };
+        let e = error("true");
+        assert!(
+            e.ends_with(
+                ":5: acme_webroot: ferry already serves ACME challenges on every HTTP/HTTPS \
+                 pair, so `true` changes nothing; remove the line, or set the directory, \
+                 like \"/var/lib/ferry/acme\""
+            ),
+            "{e}"
+        );
+        let e = error("80");
+        assert!(
+            e.ends_with(
+                ":5: acme_webroot: expected false or a directory, like \"/var/lib/ferry/acme\"; \
+                 got integer"
+            ),
+            "{e}"
+        );
+        let e = error("\" \"");
+        assert!(
+            e.ends_with(
+                ":5: acme_webroot: expected a directory, like \"/var/lib/ferry/acme\", or false \
+                 to turn it off"
+            ),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn log_rotation_settings() {
         let section =
             |lines: &str| format!("[[proxy]]\nlisten = 1\nupstream = 2\n[advanced]\n{lines}\n");
@@ -1248,6 +1367,7 @@ compression = ["gzip"]
 rotate_logs = "6h"
 keep_logs = 30
 hsts = false
+acme_webroot = "acme"
 "#,
             &["127.0.0.1:8000:9000", "8001:app:80", "8080/8443:9001"],
         );
@@ -1274,6 +1394,11 @@ hsts = false
         assert!(printed.contains("rotate_logs = \"6h\""), "{printed}");
         assert!(printed.contains("keep_logs = 30"), "{printed}");
         assert!(printed.contains("hsts = false"), "{printed}");
+        let acme = format!(
+            "acme_webroot = {:?}",
+            dir.0.join("acme").display().to_string()
+        );
+        assert!(printed.contains(&acme), "{printed}");
         assert!(!printed.contains("connect_timeout"), "{printed}");
     }
 

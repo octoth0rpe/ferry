@@ -155,7 +155,7 @@ fn nss_profiles() -> Vec<PathBuf> {
 }
 
 /// Quotes `s` for a POSIX shell, unless it doesn't need it.
-fn sh_quote(s: &str) -> String {
+pub fn sh_quote(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@~".contains(c);
     if !s.is_empty() && s.chars().all(plain) && !s.starts_with('~') {
         return s.to_string();
