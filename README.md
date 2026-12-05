@@ -10,7 +10,8 @@ Caddy.
   your app. PWAs, service workers and camera APIs then just work.
 - **Runs your dev server too**, and holds requests until it's listening.
 - **Ready for a real server**: your own certificate, port 80 redirecting to
-  443, and live reload when certbot renews.
+  443 and answering certbot's challenges, and live reload when certbot
+  renews.
 - **One binary** for macOS and Linux, with nothing to configure.
 
 ```sh
@@ -174,6 +175,22 @@ Port 80 redirects everything except the challenges certbot uses to prove
 the name is yours, and never reaches your app; ferry opens no ports you
 didn't name. On Linux, use `CAP_NET_BIND_SERVICE` instead of `sudo`; see
 the [systemd example](#systemd).
+
+No certificate yet? Start ferry without one, with `listen = "80/443"` in
+`ferry.toml`, and get it with ferry running:
+
+```sh
+ferry -c ferry.toml
+certbot certonly --webroot -w /var/lib/ferry/acme -d example.com -d www.example.com
+# add cert and key (fullchain.pem, privkey.pem) to ferry.toml: ferry reloads
+```
+
+Until then ferry serves its local CA's certificate, and warns that the
+public won't trust it. `/var/lib/ferry/acme` is where the
+[systemd unit](#systemd) puts it; ferry logs its own directory, and the
+certbot command with it, when it starts. certbot's timer renews the
+certificate from then on, and ferry picks up the new files. See
+[Certificates](#your-own).
 
 **"Run it in the background, with logs."**
 
@@ -663,7 +680,8 @@ Restart=on-failure
 User=ferry
 # Bind ports 80 and 443 without running as root.
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-# Somewhere to keep ferry's local CA, if you use it.
+# Somewhere to keep ferry's local CA, if you use it, and the challenges
+# certbot writes (/var/lib/ferry/acme).
 StateDirectory=ferry
 Environment=XDG_DATA_HOME=/var/lib
 
@@ -718,7 +736,9 @@ What's left to you:
 
 - **Give it a certificate.** The local CA is for your own devices and
   private networks; visitors from the internet would get warnings, and
-  ferry says so at startup. With certbot, point `cert` and `key` at
+  ferry says so at startup. With certbot, get it with
+  `certbot certonly --webroot -w /var/lib/ferry/acme -d example.com` while
+  ferry runs (see [Certificates](#your-own)), then point `cert` and `key` at
   `/etc/letsencrypt/live/example.com/fullchain.pem` and `privkey.pem`;
   ferry picks up renewals by itself. If ferry runs as its own user, it needs
   to be able to read the key, which certbot keeps readable by root only: a
