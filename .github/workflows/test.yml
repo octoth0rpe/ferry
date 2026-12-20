@@ -1,0 +1,44 @@
+# Runs the tests on Linux, where ferry faces the internet: the pre-commit
+# hook runs them only on the machine that commits.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The job reads the code and nothing more.
+permissions:
+  contents: read
+
+# A newer push replaces a run that hasn't finished.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test on Linux arm64
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup default 1.99.1
+
+      # Every failure, not only the first.
+      - name: Run the tests
+        run: cargo test --locked --no-fail-fast
+
+      # Even when the tests fail, so one run reports it all.
+      - name: Check the code
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --locked -- -D warnings

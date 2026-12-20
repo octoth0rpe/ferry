@@ -131,6 +131,12 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   `git push github main vX.Y.Z`. A plain `git push github` only sends `main`
   (`remote.github.push`); never push `--tags` there. Publishing to `github`
   is the user's call, so ask first.
+- GitHub Actions run on the `github` remote: `test.yml` runs the tests and
+  clippy on Linux at each push to `main`, so push `main` there and see it
+  pass before tagging a release. `gh workflow run package.yml --ref vX.Y.Z`
+  builds a Debian package for arm64 (`tools/build-deb.sh`), installs it on
+  each system it's for (`tools/check-deb.sh`), and keeps it with the run;
+  it publishes nothing.
 - Urgent fixes between releases go on `main` directly and get a patch tag,
   published the same way.
 - Every commit ends up public, so commit messages never mention issue

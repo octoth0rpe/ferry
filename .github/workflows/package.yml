@@ -1,0 +1,94 @@
+# Builds the Debian package for arm64 and installs it on each system it's
+# for. Started by hand, for a release's tag or a branch:
+#
+#   gh workflow run package.yml --ref v0.5.0
+#
+# The package is kept with the run, and nothing is published.
+name: Package
+
+on:
+  workflow_dispatch:
+
+# The jobs read the code and nothing more.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for Linux arm64
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    # The package is for the newest stable Debian and the newest Ubuntu
+    # LTS. ferry needs a glibc at least as new as the one it's built with,
+    # and of the two, Debian 13 has the older.
+    container: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A tag has to be the version the code says. Anything else is a
+      # build on the way to it: `~` sorts before the release, so apt
+      # takes the release as the newer one.
+      - name: Choose the version
+        run: |
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            version="$version~$(date --utc +%Y%m%d%H%M%S).${GITHUB_SHA::8}"
+          elif [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and Cargo.toml says $version." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build ferry
+        run: cargo build --release --locked
+
+      - name: Build the package
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends dpkg-dev
+          tools/build-deb.sh dist "$VERSION"
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+          (cd dist && sha256sum *.deb | tee SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-arm64
+          path: dist/
+          if-no-files-found: error
+
+  install:
+    name: Install on ${{ matrix.system }}
+    needs: build
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Debian 13
+            image: debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+          - system: Ubuntu 26.04
+            image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb-arm64
+          path: dist
+
+      - name: Install it and send requests through it
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          tools/check-deb.sh dist/*.deb
