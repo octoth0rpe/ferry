@@ -495,6 +495,49 @@ Command-line flags override the file, and mappings on the command line are
 added to the file's `[[proxy]]` entries. Unknown keys are errors, so typos
 don't go unnoticed. Errors give the file and line number.
 
+### Several sites on one port
+
+To serve several sites on one port, give each `[[proxy]]` entry the host
+names it serves:
+
+```toml
+cert = "/etc/ferry/fullchain.pem"   # one certificate with every name on it
+key  = "/etc/ferry/privkey.pem"
+
+[[proxy]]
+listen   = "80/443"
+hosts    = ["example.com", "www.example.com"]
+upstream = 3000
+
+[[proxy]]
+listen   = "80/443"
+hosts    = ["docs.example.com"]
+upstream = 3001
+```
+
+ferry sends each request to the entry that names its `Host` (in HTTP/2,
+its `:authority`). It chooses for each request, not for each connection,
+because browsers send requests for every name on a certificate down one
+HTTP/2 connection. Names match without regard to case, port or a trailing
+dot. A request for a host that no entry names gets `421 Misdirected
+Request`. The error page doesn't list the names ferry serves.
+
+- Entries that share a port must all name their hosts, have the same
+  `listen`, and use the same certificate. ferry serves one certificate per
+  port, so it needs every name on it; ferry warns at startup, on reload
+  and with `-t` about a name the certificate doesn't have.
+- Each name goes in one entry only. Wildcards such as `*.example.com`
+  aren't supported; list each name.
+- Each entry keeps its own `upstream` and `max_body`.
+- One entry with `hosts` on a port of its own serves only those names, and
+  answers 421 to the rest.
+- The plain HTTP side of a pair redirects every host, and answers ACME
+  challenges for every host. With `hosts` on every pair, the certbot
+  command ferry logs at startup names them.
+
+Host names are for the config file only; mappings on the command line serve
+every host.
+
 ### Checking and generating configs
 
 ```sh
@@ -756,6 +799,10 @@ What's left to you:
   where browsers ignore it. To change the value, set `hsts` under
   `[advanced]`, such as `hsts = "max-age=31536000; includeSubDomains"`
   (only once every subdomain serves HTTPS); `hsts = false` turns it off.
+- **Serve several sites on 443** with `hosts` on each entry (see
+  [Several sites on one port](#several-sites-on-one-port)), and one
+  certificate for all their names: `certbot certonly --webroot -w
+  /var/lib/ferry/acme -d example.com -d www.example.com -d docs.example.com`.
 - **Run it under a supervisor**, such as [systemd](#systemd), without `-d`.
   On top of the unit above, these lock it down further:
 
@@ -793,6 +840,7 @@ What's left to you:
 | HTTP → HTTPS on the same port    | redirect                               | `--no-redirect`, `redirect = false`           |
 | Plain HTTP port (e.g. 80 → 443)  | none                                   | `80/443:UPSTREAM`, `listen = "80/443"`        |
 | Body size limit                  | none                                   | `--max-body`, `max_body`                      |
+| Hosts served on a listener       | every host                             | `hosts = ["example.com"]` (config file only)  |
 | Access log                       | stdout, `combined`                     | `--access-log`, `--log-format`, `-q`          |
 | Error log                        | stderr                                 | `--error-log`                                 |
 | Upstream connect timeout         | 5s                                     | `[advanced] connect_timeout`                  |

@@ -21,6 +21,8 @@ pub struct LoadedCert {
     pub not_after: i64,
     /// Problems worth mentioning that don't stop ferry from serving.
     pub warnings: Vec<String>,
+    /// The leaf certificate's DNS names and IP addresses.
+    pub names: Vec<String>,
 }
 
 /// Warn about certificates expiring sooner than this.
@@ -126,6 +128,7 @@ pub fn from_der(
         der::parse(&certs[0]).ok_or_else(|| format!("{cert_name}: can't parse certificate"))?;
     let not_after = leaf.not_after;
     let self_signed = leaf.self_signed;
+    let names = leaf.names;
 
     let mut warnings = Vec::new();
     if certs.len() == 1 && !self_signed {
@@ -147,6 +150,7 @@ pub fn from_der(
         key: Arc::new(key),
         not_after,
         warnings,
+        names,
     })
 }
 

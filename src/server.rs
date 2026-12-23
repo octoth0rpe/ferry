@@ -26,9 +26,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::config::{AccessLog, Config};
 use crate::log::{AccessLogger, Pending};
-use crate::proxy::{self, Route, error_page};
+use crate::proxy::{self, Route, Routes, error_page};
 use crate::upstream::Body;
-use crate::{acme, ca, net, tls, trust};
+use crate::{acme, ca, host, net, tls, trust};
 
 /// Identifies a listening socket: bind address (`None` = all) and port.
 pub type ListenKey = (Option<IpAddr>, u16);
@@ -54,7 +54,7 @@ pub struct ListenerState {
 
 struct Https {
     tls: TlsAcceptor,
-    route: Arc<Route>,
+    routes: Arc<Routes>,
 }
 
 /// What a listener is for.
@@ -110,6 +110,9 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
     let mut trust_page = None;
     let mut listeners = Vec::new();
     let mut expiries = Vec::new();
+    // The names on each certificate of your own, to warn about hosts they
+    // don't cover.
+    let mut cert_names: HashMap<crate::config::CertKey, Vec<String>> = HashMap::new();
     let log = match AccessLogger::from_config(config) {
         Ok(log) => Arc::new(log),
         Err(e) => {
@@ -121,6 +124,9 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         }
     };
 
+    // Listeners that share a port (each naming its hosts, which config
+    // loading checked) become one socket with a route per host.
+    let mut ports: Vec<(ListenKey, String, Arc<rustls::ServerConfig>, Routes)> = Vec::new();
     for l in &config.listeners {
         let ck = l.cert_key(config).cloned();
         let server_config = match loaded.get(&ck) {
@@ -138,13 +144,16 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
                 };
                 match cert {
                     Ok(cert) => {
+                        if let Some(ck) = &ck {
+                            cert_names.insert(ck.clone(), cert.names.clone());
+                        }
                         warnings.extend(cert.warnings.iter().cloned());
                         if let Some(ck) = &ck {
                             warnings.extend(expiry_warning(&ck.cert, cert.not_after));
                             expiries.push((ck.cert.clone(), cert.not_after));
                         }
                         let sc = tls::server_config(&cert);
-                        loaded.insert(ck, sc.clone());
+                        loaded.insert(ck.clone(), sc.clone());
                         Some(sc)
                     }
                     Err(e) => {
@@ -157,6 +166,13 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         let Some(server_config) = server_config else {
             continue;
         };
+        if let Some(ck) = &ck
+            && let Some(names) = cert_names.get(ck)
+        {
+            for host in l.hosts.iter().filter(|h| !host::is_covered(names, h)) {
+                warnings.push(uncovered_warning(host, &ck.cert));
+            }
+        }
 
         let adv = &config.advanced;
         // HSTS sticks in browsers for every port on the host, so only on a
@@ -178,21 +194,40 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
             adv.compression.clone(),
             hsts,
         );
+        let route = Arc::new(route);
+        let key = (l.mapping.bind, l.mapping.port);
+        match ports.iter_mut().find(|(k, ..)| *k == key) {
+            Some((_, _, _, Routes::ByHost(routes))) => {
+                routes.extend(l.hosts.iter().map(|h| (h.clone(), route.clone())));
+            }
+            Some(_) => unreachable!("config loading lets only listeners with hosts share a port"),
+            None => {
+                let routes = match l.hosts.is_empty() {
+                    true => Routes::All(route),
+                    false => {
+                        Routes::ByHost(l.hosts.iter().map(|h| (h.clone(), route.clone())).collect())
+                    }
+                };
+                ports.push((key, l.mapping.listen_display(), server_config, routes));
+            }
+        }
+    }
+    for (key, listen, server_config, routes) in ports {
         listeners.push(ListenerSpec {
-            key: (l.mapping.bind, l.mapping.port),
-            listen: l.mapping.listen_display(),
+            key,
+            listen,
             state: ListenerState {
                 https: Some(Https {
                     tls: TlsAcceptor::from(server_config),
-                    route: Arc::new(route),
+                    routes: Arc::new(routes),
                 }),
                 log: log.clone(),
                 redirect: config.redirect,
                 redirect_to: None,
                 trust_page: None,
                 acme: None,
-                handshake_timeout: adv.handshake_timeout,
-                idle_timeout: adv.idle_timeout,
+                handshake_timeout: config.advanced.handshake_timeout,
+                idle_timeout: config.advanced.idle_timeout,
             },
             kind: Kind::App,
         });
@@ -219,6 +254,9 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         let Some(from) = m.redirect_from else {
             continue;
         };
+        if listeners.iter().any(|s| s.key == (m.bind, from)) {
+            continue;
+        }
         listeners.push(ListenerSpec {
             key: (m.bind, from),
             listen: crate::mapping::listen_display(m.bind, from),
@@ -302,6 +340,16 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         errors.dedup();
         Err(errors)
     }
+}
+
+/// The warning for a listed host that the listener's certificate doesn't
+/// have a name for.
+pub fn uncovered_warning(host: &str, cert: &std::path::Path) -> String {
+    format!(
+        "{host} isn't one of the names on {}, so browsers will refuse to connect to it; \
+         get a certificate that includes it",
+        cert.display()
+    )
 }
 
 /// A warning if the certificate at `path` has expired or soon will.
@@ -670,7 +718,7 @@ async fn handle_connection(
 
     let activity = Arc::new(Activity::new());
     let io = TokioIo::new(tls);
-    let route = https.route.clone();
+    let routes = https.routes.clone();
     let log = state.log.clone();
     let requests = activity.clone();
     let idle = state.idle_timeout;
@@ -683,11 +731,11 @@ async fn handle_connection(
         _permit: permit,
     });
     let service = service_fn(move |req: Request<Incoming>| {
-        let route = route.clone();
+        let routes = routes.clone();
         let log = log.clone();
         let client = client.clone();
         let progress = requests.start();
-        async move { Ok::<_, Infallible>(proxy::handle(&route, req, &client, &log, progress).await) }
+        async move { Ok::<_, Infallible>(proxy::handle(&routes, req, &client, &log, progress).await) }
     });
 
     let mut builder = auto::Builder::new(TokioExecutor::new());

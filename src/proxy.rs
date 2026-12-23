@@ -1,5 +1,6 @@
 //! The reverse proxy core: forwarding requests to upstreams.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -25,12 +26,12 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::compress;
 use crate::config::format_duration;
 use crate::log::{AccessLogger, Pending};
 use crate::mapping::Upstream;
 use crate::server::{Limit, Permit, Progress, now_ms};
 use crate::upstream::{Body, BoxError, Client, base_uri};
+use crate::{compress, host};
 
 pub const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
@@ -99,6 +100,34 @@ impl Route {
     }
 }
 
+/// The routes of one HTTPS port: one for every host, or one per host name.
+pub enum Routes {
+    All(Arc<Route>),
+    /// Keyed by host name in [`host`]'s normal form.
+    ByHost(HashMap<String, Arc<Route>>),
+}
+
+impl Routes {
+    /// The route for a request, chosen by its `Host`, or by `:authority` in
+    /// HTTP/2. Per request, not per connection: browsers send requests for
+    /// every name a certificate covers down one HTTP/2 connection.
+    fn select<B>(&self, req: &Request<B>) -> Option<&Arc<Route>> {
+        match self {
+            Routes::All(route) => Some(route),
+            Routes::ByHost(routes) => routes.get(&host::from_request(request_host(req)?)),
+        }
+    }
+}
+
+/// The host a request is for: `Host`, or HTTP/2's `:authority`. This is what
+/// the upstream is sent as `Host`.
+fn request_host<B>(req: &Request<B>) -> Option<&str> {
+    match req.headers().get(HOST) {
+        Some(h) => h.to_str().ok(),
+        None => req.uri().authority().map(|a| a.as_str()),
+    }
+}
+
 /// The client connection a request arrived on.
 pub struct Peer {
     pub peer: SocketAddr,
@@ -115,12 +144,13 @@ pub struct Peer {
     pub _permit: Permit,
 }
 
-/// Forwards one request to the route's upstream and returns its response, or
+/// Forwards one request to its route's upstream and returns its response, or
 /// an error page explaining what went wrong. `progress` is updated as the
 /// request moves; one that waits `client.idle` for its upstream with nothing
-/// moving is answered 504.
+/// moving is answered 504. A request for a host no route serves is answered
+/// 421.
 pub async fn handle(
-    route: &Route,
+    routes: &Routes,
     req: Request<Incoming>,
     client: &Arc<Peer>,
     logger: &Arc<AccessLogger>,
@@ -129,6 +159,11 @@ pub async fn handle(
     let pending = Pending::new(&req, client.peer);
     let html = wants_html(req.headers());
     let request_id = request_id(req.headers());
+    let Some(route) = routes.select(&req) else {
+        let mut resp = misdirected(request_host(&req), html);
+        resp.headers_mut().insert(X_REQUEST_ID, request_id.clone());
+        return pending.finish(resp, logger.clone(), &request_id, "ferry".into());
+    };
     let encoding = compress::negotiate(req.headers(), &route.compression);
     let method = req.method().clone();
 
@@ -206,11 +241,7 @@ async fn forward(
         return too_large(html);
     }
 
-    let host = req.headers().get(HOST).cloned().or_else(|| {
-        req.uri()
-            .authority()
-            .and_then(|a| HeaderValue::from_str(a.as_str()).ok())
-    });
+    let host = request_host(&req).and_then(|h| HeaderValue::from_str(h).ok());
 
     // Only HTTP/1.1 has Upgrade. WebSockets over HTTP/2 (RFC 8441) aren't
     // offered, so browsers open an HTTP/1.1 connection for them instead.
@@ -580,6 +611,16 @@ fn gateway_error(
         &format!("ferry: the application {what}. (Request ID {id}.)"),
         html,
     )
+}
+
+/// For a request to a host this port doesn't serve. The page doesn't list
+/// the hosts it does.
+fn misdirected(host: Option<&str>, html: bool) -> Response<Body> {
+    let message = match host {
+        Some(host) => format!("This address doesn't serve {host}."),
+        None => "This address needs a host name in the request's Host header.".into(),
+    };
+    error_page(StatusCode::MISDIRECTED_REQUEST, &message, html)
 }
 
 fn busy(html: bool) -> Response<Body> {

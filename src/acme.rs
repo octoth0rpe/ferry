@@ -111,9 +111,28 @@ pub fn note(config: &Config, dir: &Path) -> String {
         1 => format!("port {}", ports[0]),
         _ => format!("ports {}", ports.join(", ")),
     };
+    // The names to ask for, if the sites on the pairs all name theirs.
+    let pairs = || {
+        config
+            .listeners
+            .iter()
+            .filter(|l| l.mapping.redirect_from.is_some())
+    };
+    let names = match pairs().all(|l| !l.hosts.is_empty()) {
+        true => {
+            let mut names: Vec<&str> = pairs().flat_map(|l| &l.hosts).map(|h| h.as_str()).collect();
+            names.dedup();
+            names
+                .iter()
+                .map(|h| format!("-d {h}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        false => "-d example.com (with your own names)".into(),
+    };
     format!(
         "serving ACME challenges on {ports} from {}; to get a certificate, run \
-         certbot certonly --webroot -w {} -d example.com (with your own names)",
+         certbot certonly --webroot -w {} {names}",
         dir.display(),
         crate::trust::sh_quote(&dir.display().to_string())
     )

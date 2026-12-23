@@ -7,7 +7,7 @@ use nix::unistd::{AccessFlags, access};
 
 use crate::config::{AcmeWebroot, Config};
 use crate::mapping::Upstream;
-use crate::{acme, ca, date, net, tls};
+use crate::{acme, ca, date, host, net, tls};
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -34,6 +34,16 @@ pub fn check(config: &Config) -> Report {
             Some(ck) => match tls::load(ck) {
                 Ok(cert) => {
                     report.warnings.extend(cert.warnings);
+                    let hosts = config
+                        .listeners
+                        .iter()
+                        .filter(|l| l.cert_key(config) == Some(ck))
+                        .flat_map(|l| &l.hosts);
+                    for host in hosts.filter(|h| !host::is_covered(&cert.names, h)) {
+                        report
+                            .warnings
+                            .push(crate::server::uncovered_warning(host, &ck.cert));
+                    }
                     match tls::expiry(&ck.cert, cert.not_after, now) {
                         Err(e) => report.errors.push(e),
                         Ok(w) => report.warnings.extend(w),
@@ -62,6 +72,7 @@ pub fn check(config: &Config) -> Report {
         report.warnings.push(ca::public_warning(&public));
     }
 
+    let mut bound = HashSet::new();
     for l in &config.listeners {
         if let Upstream::Unix(path) = &l.mapping.upstream {
             match std::fs::metadata(path) {
@@ -77,6 +88,10 @@ pub fn check(config: &Config) -> Report {
         }
         let m = &l.mapping;
         for port in std::iter::once(m.port).chain(m.redirect_from) {
+            // Sites that share a port by host name need it checked once.
+            if !bound.insert((m.bind, port)) {
+                continue;
+            }
             if let Err(e) = net::bind(m.bind, port) {
                 report.warnings.push(net::bind_error(
                     &crate::mapping::listen_display(m.bind, port),

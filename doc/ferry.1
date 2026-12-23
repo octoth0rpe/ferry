@@ -256,6 +256,38 @@ hsts = "max\-age=31536000"         # or false; see REQUESTS
 .fi
 .PP
 Durations accept ms, s, m and h suffixes or a plain number of seconds.
+.SS Several sites on one port
+Give each
+.B [[proxy]]
+entry the host names it serves, and several entries can share a port:
+.PP
+.nf
+.RS
+[[proxy]]
+listen = "80/443"
+hosts = ["example.com", "www.example.com"]
+upstream = 3000
+
+[[proxy]]
+listen = "80/443"
+hosts = ["docs.example.com"]
+upstream = 3001
+.RE
+.fi
+.PP
+ferry sends each request to the entry that names its
+.B Host
+(in HTTP/2, its
+.BR :authority ),
+for each request rather than each connection. Names match without regard to
+case, port or a trailing dot; there are no wildcards. A request for a host
+that no entry names gets 421 Misdirected Request. Entries that share a port
+must all name their hosts, have the same
+.BR listen ,
+and use the same certificate, and each name goes in one entry only. ferry
+warns about a name the certificate doesn't have. The plain HTTP side of a
+pair redirects and answers ACME challenges for every host. Host names can't
+be given on the command line.
 .PP
 ferry raises its open\-file limit as far as it may at startup.
 .B max_connections

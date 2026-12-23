@@ -10,6 +10,7 @@ mod daemon;
 mod date;
 mod der;
 mod dirs;
+mod host;
 mod log;
 mod mapping;
 mod net;
@@ -390,11 +391,7 @@ fn reload(cli: &Cli, cwd: &Path, server: &mut Server) -> Result<(Config, Reloade
     log::set_error_log(&config.error_log)
         .map_err(|e| vec![format!("can't open error log: {e}")])?;
     for l in &config.listeners {
-        tracing::info!(
-            "listening on {} -> {}",
-            l.mapping.listen_display(),
-            l.mapping.upstream
-        );
+        tracing::info!("listening on {}", l.describe());
     }
     if let Some(dir) = &plan.acme_webroot {
         tracing::info!("{}", acme::note(&config, dir));

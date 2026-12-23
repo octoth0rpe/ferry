@@ -19,6 +19,13 @@
   certificate on an HTTP/HTTPS pair such as `80/443:3000`, unless your
   app sends its own; never with the local CA. `[advanced] hsts` changes
   the value, and `hsts = false` turns it off.
+- Several sites on one port. Give each `[[proxy]]` entry the names it
+  serves, such as `hosts = ["example.com", "www.example.com"]`, and
+  entries with the same `listen` share it: each request goes to the entry
+  that names its `Host`, also when browsers send requests for several of
+  the names down one HTTP/2 connection. A host no entry names gets 421.
+  ferry warns about a name the certificate doesn't have, and the certbot
+  command it logs names the hosts.
 - Certificates from Let's Encrypt with ferry running. The plain HTTP side
   of a pair such as `80/443:3000` answers ACME challenges from the files
   `certbot certonly --webroot` writes, and redirects everything else as

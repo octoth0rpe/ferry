@@ -29,21 +29,30 @@ pub fn render(config: &Config, plan: &Plan, color: bool, qr: bool) -> String {
             Upstream::Unix(path) => tilde(path),
             tcp => tcp.to_string(),
         };
-        let urls = urls(m.bind, m.port, &lan_ips);
+        let urls = match l.hosts.is_empty() {
+            true => urls(m.bind, m.port, &lan_ips),
+            false => host_urls(&l.hosts, m.port),
+        };
         let _ = writeln!(out, "  {bold}{}{reset}  →  {upstream}", urls[0]);
         for url in &urls[1..] {
             let _ = writeln!(out, "  {url}");
         }
     }
+    let mut redirects: Vec<String> = Vec::new();
     for m in config.listeners.iter().map(|l| &l.mapping) {
         if let Some(from) = m.redirect_from {
-            let _ = writeln!(
-                out,
+            let line = format!(
                 "  http on {} redirects to https on {}",
                 crate::mapping::listen_display(m.bind, from),
                 m.port
             );
+            if !redirects.contains(&line) {
+                redirects.push(line);
+            }
         }
+    }
+    for line in redirects {
+        let _ = writeln!(out, "{line}");
     }
 
     let mut certs: Vec<String> = config
@@ -154,7 +163,8 @@ fn phone_section(config: &Config, plan: &Plan, color: bool, qr: bool) -> String 
     let mut ports: Vec<u16> = config
         .listeners
         .iter()
-        .filter(|l| reachable(l.mapping.bind))
+        // A site served by host name answers 421 at an IP address.
+        .filter(|l| reachable(l.mapping.bind) && l.hosts.is_empty())
         .map(|l| l.mapping.port)
         .collect();
     ports.dedup();
@@ -311,6 +321,21 @@ fn urls(bind: Option<IpAddr>, port: u16, lan_ips: &[IpAddr]) -> Vec<String> {
     }
 }
 
+/// The URLs of a listener that serves the named hosts, in the order given.
+fn host_urls(hosts: &[String], port: u16) -> Vec<String> {
+    let port_part = match port {
+        443 => String::new(),
+        p => format!(":{p}"),
+    };
+    hosts
+        .iter()
+        .map(|h| match h.contains(':') {
+            true => format!("https://[{h}]{port_part}"),
+            false => format!("https://{h}{port_part}"),
+        })
+        .collect()
+}
+
 /// Shows paths under the home directory as `~/...`.
 fn tilde(path: &Path) -> String {
     if let Some(home) = dirs::home_dir()
@@ -348,11 +373,7 @@ pub fn log_listeners(config: &Config) {
     let stderr_is_log = config.error_log == ErrorLog::Stderr;
     if config.quiet || !stderr_is_log {
         for l in &config.listeners {
-            tracing::info!(
-                "listening on {} -> {}",
-                l.mapping.listen_display(),
-                l.mapping.upstream
-            );
+            tracing::info!("listening on {}", l.describe());
         }
     }
 }

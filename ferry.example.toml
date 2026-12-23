@@ -37,6 +37,19 @@
 listen = 6005              # or "127.0.0.1:6005", "[::1]:6005", "80/443"
 upstream = 6006            # or "10.0.0.5:6006", "http://app:8080", "/run/app.sock"
 
+# Several sites on one port: give each entry the host names it serves, the
+# same listen, and one certificate with every name on it. A request for a
+# host no entry names gets 421.
+# [[proxy]]
+# listen = "80/443"
+# hosts = ["example.com", "www.example.com"]
+# upstream = 3000
+#
+# [[proxy]]
+# listen = "80/443"
+# hosts = ["docs.example.com"]
+# upstream = 3001
+
 # [[proxy]]
 # listen = 7001
 # upstream = "/run/app.sock"

@@ -13,6 +13,7 @@ use toml::Spanned;
 
 use crate::cli::Cli;
 use crate::compress::{self, Encoding};
+use crate::host;
 use crate::mapping::{self, Mapping, Upstream};
 use crate::rotate::Interval;
 
@@ -50,6 +51,10 @@ pub struct Listener {
     pub cert_key: Option<CertKey>,
     /// Overrides [`Config::max_body`] for this listener.
     pub max_body: Option<u64>,
+    /// The host names this listener serves, in [`host::parse`]'s normal
+    /// form. Empty means every host; several listeners can share a port
+    /// only when each names its own.
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +175,17 @@ impl Listener {
     pub fn max_body(&self, config: &Config) -> Option<u64> {
         self.max_body.or(config.max_body)
     }
+
+    /// The listener as people read it in errors and logs:
+    /// `80/443 -> 127.0.0.1:8900`, plus ` for` its hosts if it names any.
+    pub fn describe(&self) -> String {
+        let m = &self.mapping;
+        let mut s = format!("{} -> {}", m.listen_display(), m.upstream);
+        if !self.hosts.is_empty() {
+            s += &format!(" for {}", self.hosts.join(", "));
+        }
+        s
+    }
 }
 
 impl Config {
@@ -205,6 +221,7 @@ impl Config {
                 mapping,
                 cert_key: None,
                 max_body: None,
+                hosts: Vec::new(),
             });
         }
         if let Some(s) = &cli.access_log {
@@ -234,15 +251,11 @@ impl Config {
         }
 
         for (i, a) in config.listeners.iter().enumerate() {
-            if let Some((b, port)) = config.listeners[..i]
+            if let Some(e) = config.listeners[..i]
                 .iter()
-                .find_map(|b| Some((b, b.mapping.conflict(&a.mapping)?)))
+                .find_map(|b| sharing_problem(&config, b, a))
             {
-                errors.push(format!(
-                    "`{}` and `{}` both listen on port {port}",
-                    b.mapping.listen_display(),
-                    a.mapping.listen_display(),
-                ));
+                errors.push(e);
             }
         }
         if config.listeners.is_empty() && errors.is_empty() {
@@ -260,6 +273,41 @@ impl Config {
             Err(errors)
         }
     }
+}
+
+/// Why two listeners can't both listen where they do, if they can't.
+/// Listeners share a port only when each names its hosts, with the same
+/// `listen`, the same certificate, and no host in common.
+fn sharing_problem(config: &Config, a: &Listener, b: &Listener) -> Option<String> {
+    let port = a.mapping.conflict(&b.mapping)?;
+    let both = format!("`{}` and `{}`", a.describe(), b.describe());
+    if a.hosts.is_empty() || b.hosts.is_empty() {
+        let hint = match config.config_path {
+            Some(_) => {
+                "; to share a port, name the hosts each entry serves in the config file, \
+                 e.g. hosts = [\"example.com\"]"
+            }
+            None => "",
+        };
+        return Some(format!("{both} both listen on port {port}{hint}"));
+    }
+    let (am, bm) = (&a.mapping, &b.mapping);
+    if (am.bind, am.port, am.redirect_from) != (bm.bind, bm.port, bm.redirect_from) {
+        return Some(format!(
+            "{both} share port {port}, so they need the same `listen`; write `{}` for both",
+            am.listen_display()
+        ));
+    }
+    if a.cert_key(config) != b.cert_key(config) {
+        return Some(format!(
+            "{both} share port {port}, so they need the same certificate; ferry serves one \
+             certificate per port, so use one that has every name on it"
+        ));
+    }
+    let host = a.hosts.iter().find(|h| b.hosts.contains(h))?;
+    Some(format!(
+        "{both} both serve `{host}` on port {port}; list it in only one of them"
+    ))
 }
 
 impl AccessLog {
@@ -351,6 +399,7 @@ impl Config {
                     let (cert, key) = cert_key_out(l.cert_key.as_ref());
                     let m = &l.mapping;
                     OutProxy {
+                        hosts: l.hosts.clone(),
                         listen: match (m.bind, m.redirect_from) {
                             (None, None) => toml::Value::Integer(m.port.into()),
                             _ => toml::Value::String(m.listen_display()),
@@ -413,6 +462,8 @@ struct OutConfig {
 #[derive(Serialize)]
 struct OutProxy {
     listen: toml::Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hosts: Vec<String>,
     upstream: toml::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     cert: Option<String>,
@@ -475,6 +526,7 @@ struct FileProxy {
     cert: Option<String>,
     key: Option<String>,
     max_body: Option<Spanned<toml::Value>>,
+    hosts: Option<Spanned<toml::Value>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -584,6 +636,16 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             },
             None => None,
         };
+        let hosts = match proxy.hosts {
+            Some(v) => match parse_hosts(v.get_ref()) {
+                Ok(hosts) => hosts,
+                Err(e) => {
+                    errors.push(format!("{}: hosts: {e}", at(v.span())));
+                    continue;
+                }
+            },
+            None => Vec::new(),
+        };
         config.listeners.push(Listener {
             mapping: Mapping {
                 bind,
@@ -593,6 +655,7 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             },
             cert_key,
             max_body,
+            hosts,
         });
     }
 
@@ -822,6 +885,35 @@ fn parse_acme_webroot(v: &toml::Value, base: &Path) -> Result<AcmeWebroot, Strin
 }
 
 /// Accepts a TOML integer or string and returns it as a string.
+/// A `hosts` list: at least one name, each in normal form, none twice.
+fn parse_hosts(v: &toml::Value) -> Result<Vec<String>, String> {
+    const EXAMPLE: &str = "e.g. hosts = [\"example.com\", \"www.example.com\"]";
+    let toml::Value::Array(items) = v else {
+        return Err(format!("expected a list of host names, {EXAMPLE}"));
+    };
+    if items.is_empty() {
+        return Err(format!(
+            "the list is empty; name at least one host, {EXAMPLE}, or leave `hosts` out \
+             to serve every host"
+        ));
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for item in items {
+        let toml::Value::String(name) = item else {
+            return Err(format!(
+                "expected host names in quotes, got {}; {EXAMPLE}",
+                item.type_str()
+            ));
+        };
+        let name = host::parse(name)?;
+        if hosts.contains(&name) {
+            return Err(format!("`{name}` is listed twice"));
+        }
+        hosts.push(name);
+    }
+    Ok(hosts)
+}
+
 fn value_str(v: &toml::Value) -> Result<String, String> {
     match v {
         toml::Value::Integer(n) => Ok(n.to_string()),
@@ -1308,8 +1400,114 @@ idle_timeout = 30
         );
         assert_eq!(
             r.unwrap_err(),
-            vec!["`6005` and `6005` both listen on port 6005"]
+            vec![
+                "`6005 -> http://localhost:6006` and `6005 -> http://localhost:7000` both listen on port \
+                 6005; to share a port, name the hosts each entry serves in the config file, \
+                 e.g. hosts = [\"example.com\"]"
+            ]
         );
+        let r = load(&["6005:6006", "6005:7000"]);
+        assert_eq!(
+            r.unwrap_err(),
+            vec![
+                "`6005 -> http://localhost:6006` and `6005 -> http://localhost:7000` both listen on port 6005"
+            ]
+        );
+    }
+
+    /// A config of `[[proxy]]` entries on `listen`, one per `(hosts, upstream)`.
+    fn sites(listen: &str, sites: &[(&str, u16)]) -> String {
+        sites
+            .iter()
+            .map(|(hosts, up)| {
+                format!("[[proxy]]\nlisten = {listen:?}\nhosts = {hosts}\nupstream = {up}\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sites_share_a_port_by_host_name() {
+        let toml = sites(
+            "80/443",
+            &[
+                ("[\"Example.com.\", \"www.example.com\"]", 8900),
+                ("[\"docs.example.com\"]", 8901),
+            ],
+        );
+        let (_dir, c) = load_toml(&toml, &[]);
+        let c = c.unwrap();
+        assert_eq!(c.listeners[0].hosts, ["example.com", "www.example.com"]);
+        assert_eq!(c.listeners[1].hosts, ["docs.example.com"]);
+        // One entry with hosts is fine on its own too: other hosts get 421.
+        let (_dir, c) = load_toml(&sites("443", &[("[\"example.com\"]", 1)]), &[]);
+        assert_eq!(c.unwrap().listeners[0].hosts, ["example.com"]);
+    }
+
+    #[test]
+    fn hosts_must_be_a_list_of_names() {
+        for (value, says) in [
+            (
+                "\"example.com\"",
+                ":3: hosts: expected a list of host names, e.g. hosts = [",
+            ),
+            ("[]", ":3: hosts: the list is empty; name at least one host"),
+            (
+                "[1]",
+                ":3: hosts: expected host names in quotes, got integer",
+            ),
+            (
+                "[\"a.com\", \"A.com\"]",
+                ":3: hosts: `a.com` is listed twice",
+            ),
+            (
+                "[\"a.com:443\"]",
+                ":3: hosts: `a.com:443`: leave the port out",
+            ),
+        ] {
+            let (_dir, r) = load_toml(&sites("443", &[(value, 1)]), &[]);
+            let e = r.unwrap_err();
+            assert_eq!(e.len(), 1, "{e:?}");
+            assert!(e[0].contains(says), "{value}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn sites_sharing_a_port_need_names_one_listen_and_one_certificate() {
+        let named = |hosts: &str, listen: &str, extra: &str| {
+            format!("[[proxy]]\nlisten = {listen:?}\nhosts = {hosts}\nupstream = 1\n{extra}")
+        };
+        let cases = [
+            (
+                named("[\"a.com\"]", "443", "") + "[[proxy]]\nlisten = 443\nupstream = 2\n",
+                "`443 -> http://localhost:1 for a.com` and `443 -> http://localhost:2` both listen on port \
+                 443; to share a port, name the hosts each entry serves",
+            ),
+            (
+                named("[\"a.com\"]", "443", "") + &named("[\"b.com\"]", "80/443", ""),
+                "`443 -> http://localhost:1 for a.com` and `80/443 -> http://localhost:1 for b.com` share \
+                 port 443, so they need the same `listen`; write `443` for both",
+            ),
+            (
+                named("[\"a.com\"]", "443", "") + &named("[\"b.com\"]", "127.0.0.1:443", ""),
+                "share port 443, so they need the same `listen`",
+            ),
+            (
+                named("[\"a.com\"]", "443", "")
+                    + &named("[\"b.com\"]", "443", "cert = \"c.pem\"\nkey = \"k.pem\"\n"),
+                "share port 443, so they need the same certificate; ferry serves one \
+                 certificate per port",
+            ),
+            (
+                named("[\"a.com\", \"b.com\"]", "443", "") + &named("[\"B.com\"]", "443", ""),
+                "both serve `b.com` on port 443; list it in only one of them",
+            ),
+        ];
+        for (toml, says) in cases {
+            let (_dir, r) = load_toml(&toml, &[]);
+            let e = r.unwrap_err();
+            assert_eq!(e.len(), 1, "{toml}\n{e:?}");
+            assert!(e[0].contains(says), "{toml}\n{e:?}");
+        }
     }
 
     #[test]
@@ -1358,6 +1556,16 @@ upstream = "./app.sock"
 cert = "o.pem"
 key = "o.key"
 
+[[proxy]]
+listen = "8081/8444"
+hosts = ["a.example.com", "B.example.com"]
+upstream = 7002
+
+[[proxy]]
+listen = "8081/8444"
+hosts = ["c.example.com"]
+upstream = 7003
+
 [advanced]
 idle_timeout = "2m"
 max_connections = 500
@@ -1384,6 +1592,10 @@ acme_webroot = "acme"
                 config_path: None,
                 ..original
             },
+            "{printed}"
+        );
+        assert!(
+            printed.contains("hosts = [\"a.example.com\", \"b.example.com\"]"),
             "{printed}"
         );
         assert!(printed.contains("idle_timeout = \"2m\""), "{printed}");
