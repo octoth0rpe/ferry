@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.5.1 (unreleased)
+## 0.5.1 (2026-12-23)
+
+### Added
+
+- A Debian package for arm64 with each release on GitHub, for Debian 13
+  and Ubuntu 26.04, with its SHA-256 in `SHA256SUMS`. The README's
+  *Install* shows the commands.
 
 ### Fixed
 

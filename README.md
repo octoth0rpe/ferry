@@ -19,7 +19,7 @@ ferry 5273:5173 -- npm run dev
 ```
 
 ```
-ferry 0.5.0
+ferry 0.5.1
   https://localhost:5273  →  http://localhost:5173
   https://192.168.1.20:5273
   cert: ferry local CA (~/Library/Application Support/ferry/ca.pem), SHA-256 03:0B:A0…EC:72:DA
@@ -73,8 +73,8 @@ On Debian 13 or Ubuntu 26.04 on arm64, install the package from the
 example:
 
 ```sh
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.0/ferry_0.5.0_arm64.deb
-sudo apt install ./ferry_0.5.0_arm64.deb
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.1/ferry_0.5.1_arm64.deb
+sudo apt install ./ferry_0.5.1_arm64.deb
 ```
 
 It installs `/usr/bin/ferry` and the man page. Each release lists the
