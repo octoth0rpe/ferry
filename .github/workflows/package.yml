@@ -136,11 +136,19 @@ jobs:
           fi
           deb=$(cd dist && ls *.deb)
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$deb"
+          # Checked before it's installed: a download that went wrong,
+          # such as an error page saved under the package's name, fails
+          # here rather than in apt. In /tmp, where apt's own user can
+          # read it.
+          sums="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
           {
             echo "### Install on Debian 13 or Ubuntu 26.04 (arm64)"
             echo
             echo '```sh'
+            echo "cd /tmp"
             echo "curl -LO $url"
+            echo "curl -LO $sums"
+            echo "sha256sum --check --ignore-missing SHA256SUMS"
             echo "sudo apt install ./$deb"
             echo '```'
             echo

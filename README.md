@@ -73,12 +73,16 @@ On Debian 13 or Ubuntu 26.04 on arm64, install the package from the
 example:
 
 ```sh
+cd /tmp
 curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.1/ferry_0.5.1_arm64.deb
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.1/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 sudo apt install ./ferry_0.5.1_arm64.deb
 ```
 
-It installs `/usr/bin/ferry` and the man page. Each release lists the
-package's SHA-256 in `SHA256SUMS`.
+`sha256sum` checks the download against the release's `SHA256SUMS`
+first, so a download that went wrong fails there and not in apt. It
+installs `/usr/bin/ferry` and the man page.
 
 Everywhere else, build from source, with Rust 1.88 or newer and a C compiler (for aws-lc, the
 cryptography library):
