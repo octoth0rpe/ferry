@@ -68,7 +68,19 @@ the QR codes do.
 
 ## Install
 
-From source, with Rust 1.88 or newer and a C compiler (for aws-lc, the
+On Debian 13 or Ubuntu 26.04 on arm64, install the package from the
+[latest release](https://github.com/octoth0rpe/ferry/releases/latest), for
+example:
+
+```sh
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.0/ferry_0.5.0_arm64.deb
+sudo apt install ./ferry_0.5.0_arm64.deb
+```
+
+It installs `/usr/bin/ferry` and the man page. Each release lists the
+package's SHA-256 in `SHA256SUMS`.
+
+Everywhere else, build from source, with Rust 1.88 or newer and a C compiler (for aws-lc, the
 cryptography library):
 
 ```sh

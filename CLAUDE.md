@@ -139,8 +139,12 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   clippy on Linux at each push to `main`, so push `main` there and see it
   pass before tagging a release. `gh workflow run package.yml --ref vX.Y.Z`
   builds a Debian package for arm64 (`tools/build-deb.sh`), installs it on
-  each system it's for (`tools/check-deb.sh`), and keeps it with the run;
-  it publishes nothing.
+  each system it's for (`tools/check-deb.sh`), and keeps it with the run.
+  Run for a tag, it then creates that tag's GitHub release, with the
+  version's CHANGELOG.md section as its notes and the package and
+  `SHA256SUMS` attached; it refuses if the release already exists, since a
+  published package is never replaced. That publishes, so it's the user's
+  call too. On a branch it publishes nothing.
 - Urgent fixes between releases go on `main` directly and get a patch tag,
   published the same way.
 - Every commit ends up public, so commit messages never mention issue
