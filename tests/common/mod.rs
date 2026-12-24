@@ -81,13 +81,55 @@ pub fn send_signal(pid: u32, sig: &str) {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), sig).unwrap();
 }
 
-/// A port that was free a moment ago.
+/// Where test ports come from: below every system's ephemeral range (macOS
+/// 49152 and up, Linux 32768 and up), so the OS never hands one of them to
+/// another socket, such as a test upstream or a client's end of a
+/// connection.
+const TEST_PORTS: std::ops::Range<u16> = 20000..30000;
+
+/// A port no other test is using, in this test binary or another one, and
+/// that nothing on the machine listens on.
+///
+/// Asking the OS for port 0 and closing it isn't enough: the OS gives the
+/// same numbers out again at once, to a test upstream or a client's end of a
+/// connection, which then holds the port when ferry tries to bind it. So
+/// ports come from [`TEST_PORTS`], and each is reserved by a lock on a file
+/// named after it, which this process holds until it exits (the OS releases
+/// it then, even after a crash). The lock also keeps two test runs at once,
+/// such as a commit hook's and your own, apart.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::os::fd::AsRawFd;
+    use std::sync::Mutex;
+    static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let dir = std::env::temp_dir().join("ferry-test-ports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let len = u64::from(TEST_PORTS.end - TEST_PORTS.start);
+    // Each process starts at its own place, so they rarely meet.
+    let start = u64::from(std::process::id()) * 97;
+    for _ in 0..len {
+        let n = (start + NEXT.fetch_add(1, Ordering::Relaxed)) % len;
+        let port = TEST_PORTS.start + n as u16;
+        let file = std::fs::File::create(dir.join(port.to_string())).unwrap();
+        // SAFETY: flock on a file descriptor this function owns.
+        let locked =
+            unsafe { nix::libc::flock(file.as_raw_fd(), nix::libc::LOCK_EX | nix::libc::LOCK_NB) }
+                == 0;
+        if locked && is_unused(port) {
+            HELD.lock().unwrap().push(file);
+            return port;
+        }
+    }
+    panic!("no free port in {TEST_PORTS:?}");
+}
+
+/// Whether nothing listens on `port`, on any address ferry would bind.
+fn is_unused(port: u16) -> bool {
+    let in_use = |addr: &str| {
+        std::net::TcpListener::bind(addr).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    };
+    !in_use(&format!("0.0.0.0:{port}")) && !in_use(&format!("[::]:{port}"))
 }
 
 /// The test upstream's routes:
