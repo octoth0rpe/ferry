@@ -221,6 +221,9 @@ async fn run(
     if config.advanced.rotate_logs.is_some() {
         rotate::tidy_in_background(rotate::files(&config), config.advanced.keep_logs);
     }
+    if !cli.command.is_empty() {
+        child::prepare();
+    }
     if let Err(e) = server.apply(plan.listeners, sockets, plan.max_connections) {
         return fail(vec![e.to_string()]);
     }

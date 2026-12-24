@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+### Fixed
+
+- `ferry MAPPING -- COMMAND` could answer 502 to a request that arrived
+  in the moment after ferry started listening and before it started the
+  command, instead of holding it until the app listened. It now holds
+  every request from the start.
+
 ## 0.5.0 (2026-12-23)
 
 ### Added

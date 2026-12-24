@@ -33,8 +33,16 @@ struct Startup {
 /// Set when ferry runs a command.
 static STARTUP: OnceLock<watch::Sender<Startup>> = OnceLock::new();
 
-/// Starts `command`. Requests are held until their upstream listens; see
-/// [`wait_for`] and [`watch_startup`].
+/// Makes requests wait for their upstream from now on, until the command
+/// [`spawn`] starts is listening; see [`wait_for`] and [`watch_startup`].
+/// Called before ferry starts listening, so no request can arrive before
+/// there is something to wait on and go straight to an app that isn't up
+/// yet.
+pub fn prepare() {
+    let _ = STARTUP.set(watch::Sender::new(Startup::default()));
+}
+
+/// Starts `command`, after [`prepare`].
 pub fn spawn(command: &[OsString]) -> Result<Child, String> {
     let (program, args) = command.split_first().expect("a command has a program");
     let child = Command::new(program).args(args).spawn().map_err(|e| {
@@ -47,7 +55,6 @@ pub fn spawn(command: &[OsString]) -> Result<Child, String> {
             }
         )
     })?;
-    let _ = STARTUP.set(watch::Sender::new(Startup::default()));
     Ok(child)
 }
 
