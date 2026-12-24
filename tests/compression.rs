@@ -1,10 +1,12 @@
 mod common;
 
 use std::io::{Read, Write};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 fn url(port: u16, path: &str) -> String {
     format!("https://localhost:{port}{path}")
@@ -149,12 +151,15 @@ async fn compressed_requests_reach_the_upstream_as_sent() {
 }
 
 /// An upstream that sends a chunked `content_type` response in two parts,
-/// half a second apart.
-async fn streaming_upstream(content_type: &'static str) -> u16 {
+/// the second only once `go` is notified.
+async fn streaming_upstream(content_type: &'static str) -> (u16, Arc<Notify>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let go = Arc::new(Notify::new());
+    let notified = go.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
+            let go = notified.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).await;
@@ -163,12 +168,12 @@ async fn streaming_upstream(content_type: &'static str) -> u16 {
                      transfer-encoding: chunked\r\n\r\n6\r\nfirst\n\r\n"
                 );
                 stream.write_all(head.as_bytes()).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                go.notified().await;
                 let _ = stream.write_all(b"7\r\nsecond\n\r\n0\r\n\r\n").await;
             });
         }
     });
-    port
+    (port, go)
 }
 
 #[tokio::test]
@@ -178,11 +183,10 @@ async fn compressed_streams_arrive_as_they_go() {
         ("text/plain", Some("br")),
         ("text/event-stream", None),
     ] {
-        let up = streaming_upstream(content_type).await;
+        let (up, go) = streaming_upstream(content_type).await;
         let port = free_port();
         let _ferry = Ferry::start(&[&format!("{port}:{up}")], port);
 
-        let start = Instant::now();
         let accept = encoding.unwrap_or("gzip, br");
         let mut resp = get(port, "/", Some(accept), false).await;
         assert_eq!(
@@ -192,12 +196,17 @@ async fn compressed_streams_arrive_as_they_go() {
             encoding,
             "{content_type}"
         );
-        let first = resp.chunk().await.unwrap().unwrap();
-        assert!(
-            start.elapsed() < Duration::from_millis(400),
-            "{content_type} {encoding:?}: the first part took {:?}",
-            start.elapsed()
-        );
+        // The upstream holds the second part back until the first has
+        // arrived, so a ferry that waited for more before sending never
+        // gets it, however slow or fast the machine.
+        let first = tokio::time::timeout(Duration::from_secs(10), resp.chunk())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{content_type} {encoding:?}: the first part didn't arrive on its own")
+            })
+            .unwrap()
+            .unwrap();
+        go.notify_one();
         let mut body = first.to_vec();
         while let Some(chunk) = resp.chunk().await.unwrap() {
             body.extend_from_slice(&chunk);

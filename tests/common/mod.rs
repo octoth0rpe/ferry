@@ -348,8 +348,14 @@ impl Ferry {
     }
 
     /// Sets the time log rotation sees, in seconds since 1970.
+    /// Sets the time ferry's log rotation reads. The file is replaced in one
+    /// step, by a rename: written in place, it's empty for a moment, and
+    /// ferry reading it then takes the system's time, a jump that puts its
+    /// next rotation out of the test's reach.
     pub fn set_clock(&self, secs: i64) {
-        std::fs::write(self.home.path("clock"), secs.to_string()).unwrap();
+        let next = self.home.path("clock.next");
+        std::fs::write(&next, secs.to_string()).unwrap();
+        std::fs::rename(&next, self.home.path("clock")).unwrap();
     }
 
     pub fn signal(&self, sig: &str) {

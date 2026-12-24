@@ -56,8 +56,10 @@ async fn config_changes_apply_without_restart() {
         ferry.stderr()
     );
     assert!(eventually(|| async { status(b).await == Some(200) }).await);
+    // The error log is written by a thread of its own, so the line can come
+    // a moment after the new port answers.
     assert!(
-        ferry.stderr().contains("reloaded configuration"),
+        eventually(|| async { ferry.stderr().contains("reloaded configuration") }).await,
         "{}",
         ferry.stderr()
     );
