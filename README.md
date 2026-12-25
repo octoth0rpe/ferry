@@ -19,7 +19,7 @@ ferry 5273:5173 -- npm run dev
 ```
 
 ```
-ferry 0.5.1
+ferry 0.6.0
   https://localhost:5273  →  http://localhost:5173
   https://192.168.1.20:5273
   cert: ferry local CA (~/Library/Application Support/ferry/ca.pem), SHA-256 03:0B:A0…EC:72:DA
@@ -74,10 +74,10 @@ example:
 
 ```sh
 cd /tmp
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.1/ferry_0.5.1_arm64.deb
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.5.1/SHA256SUMS
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry_0.6.0_arm64.deb
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./ferry_0.5.1_arm64.deb
+sudo apt install ./ferry_0.6.0_arm64.deb
 ```
 
 `sha256sum` checks the download against the release's `SHA256SUMS`
