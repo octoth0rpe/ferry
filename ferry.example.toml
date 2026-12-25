@@ -49,6 +49,10 @@ upstream = 6006            # or "10.0.0.5:6006", "http://app:8080", "/run/app.so
 # listen = "80/443"
 # hosts = ["docs.example.com"]
 # upstream = 3001
+#
+# Redirect other subdomains (temporarily, with 302) instead of answering 421.
+# [unknown_hosts]
+# "*.example.com" = "https://www.example.com/"
 
 # [[proxy]]
 # listen = 7001

@@ -289,6 +289,21 @@ warns about a name the certificate doesn't have. The plain HTTP side of a
 pair redirects and answers ACME challenges for every host. Host names can't
 be given on the command line.
 .PP
+To redirect requests for other subdomains instead of answering 421, say
+where to:
+.PP
+.nf
+.RS
+[unknown_hosts]
+"*.example.com" = "https://www.example.com/"
+.RE
+.fi
+.PP
+The redirect is temporary (302) and goes to the URL as written. The wildcard
+stands for one label, as on a certificate, and the certificate must cover
+the unknown names. Hosts that no wildcard covers still get 421, and so does
+a host that one of the URLs uses but no entry names.
+.PP
 ferry raises its open\-file limit as far as it may at startup.
 .B max_connections
 caps the connections open at once, to clients and upstreams together, and

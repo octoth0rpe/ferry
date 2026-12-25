@@ -216,6 +216,70 @@ async fn a_host_no_site_names_gets_421() {
 }
 
 #[tokio::test]
+async fn an_unknown_host_is_redirected_where_the_config_says() {
+    let dir = TempDir::new();
+    let www_up = tcp_upstream("127.0.0.1:0").await;
+    let sites = Sites::new(&dir, www_up, free_port());
+    let port = sites.https;
+    let home = format!("https://{WWW}/welcome");
+    let path = dir.path("ferry.toml");
+    let toml = sites.config(true)
+        + &format!(
+            "\n[unknown_hosts]\n\"*.example.test\" = {home:?}\n\
+             \"*.other.test\" = \"https://gone.example.test/\"\n"
+        );
+    std::fs::write(&path, toml).unwrap();
+    let _ferry = Ferry::start(&["-c", &path.display().to_string()], port);
+
+    let mut send = http2(port).await;
+    let mut ask = async |method: &str, host: &str| {
+        let req = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}:{port}/a?b=c"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = send.send_request(req).await.unwrap();
+        let location = resp.headers().get("location");
+        let location = location.map(|l| l.to_str().unwrap().to_string());
+        (resp.status().as_u16(), location)
+    };
+
+    // To the URL as written: the path asked for isn't carried over.
+    for host in ["wwwww.example.test", "WWWWW.Example.test."] {
+        assert_eq!(ask("GET", host).await, (302, Some(home.clone())), "{host}");
+    }
+    assert_eq!(
+        ask("POST", "wwwww.example.test").await,
+        (302, Some(home.clone()))
+    );
+    // Each wildcard has its own URL.
+    assert_eq!(
+        ask("GET", "a.other.test").await,
+        (302, Some("https://gone.example.test/".into()))
+    );
+    // The sites themselves are served as before, the bare domain too.
+    assert_eq!(ask("GET", DOCS).await.0, 502);
+    assert_ne!(ask("GET", WWW).await.0, 302);
+    assert_ne!(ask("GET", "example.test").await.0, 302);
+    // A wildcard is for one label, and other names still get 421. So does a
+    // name that's redirected to but not served, which would loop.
+    for host in [
+        "a.b.example.test",
+        "other.test",
+        "wwwexample.test",
+        "127.0.0.1",
+        "gone.example.test",
+    ] {
+        assert_eq!(ask("GET", host).await, (421, None), "{host}");
+    }
+
+    // HTTP/1.1 names its host in `Host` instead.
+    let (status, body) = get_http1(port, "wwwww.example.test", "/").await;
+    assert_eq!(status, 302);
+    assert!(body.contains("There's no site at this address."), "{body}");
+}
+
+#[tokio::test]
 async fn a_request_without_a_host_gets_421() {
     let dir = TempDir::new();
     let (_ferry, sites) = start_sites(&dir).await;

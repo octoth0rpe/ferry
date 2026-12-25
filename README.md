@@ -536,7 +536,8 @@ its `:authority`). It chooses for each request, not for each connection,
 because browsers send requests for every name on a certificate down one
 HTTP/2 connection. Names match without regard to case, port or a trailing
 dot. A request for a host that no entry names gets `421 Misdirected
-Request`. The error page doesn't list the names ferry serves.
+Request`, unless [`unknown_hosts`](#redirecting-unknown-hosts) redirects it.
+The error page doesn't list the names ferry serves.
 
 - Entries that share a port must all name their hosts, have the same
   `listen`, and use the same certificate. ferry serves one certificate per
@@ -553,6 +554,33 @@ Request`. The error page doesn't list the names ferry serves.
 
 Host names are for the config file only; mappings on the command line serve
 every host.
+
+#### Redirecting unknown hosts
+
+If your DNS sends every subdomain to ferry, a mistyped one such as
+`wwww.example.com` gets the 421 page. To redirect those requests instead,
+say where to:
+
+```toml
+[unknown_hosts]
+"*.example.com" = "https://www.example.com/"
+```
+
+- It applies only to names that no `[[proxy]]` entry has in its `hosts`.
+  Hosts that no wildcard covers, such as your server's IP address, still
+  get 421.
+- `*` stands for one label, as on a certificate: `*.example.com` covers
+  `wwww.example.com`, but not `example.com` or `a.b.example.com`.
+- Everyone is sent to the URL as you wrote it. The path they asked for isn't
+  added.
+- The redirect is temporary (302), so browsers don't remember it, and you
+  can give the name a site of its own later.
+- Over HTTPS, your certificate must cover the unknown names too, with
+  `*.example.com` on it. Otherwise the browser shows a warning before ferry
+  can redirect.
+- ferry doesn't redirect a name that one of these URLs uses, since that
+  would never end. If `www.example.com` in the example isn't in any entry's
+  `hosts`, it gets 421.
 
 ### Checking and generating configs
 

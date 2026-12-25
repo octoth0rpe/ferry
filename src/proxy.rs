@@ -1,6 +1,6 @@
 //! The reverse proxy core: forwarding requests to upstreams.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -13,7 +13,7 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 
 use bytes::Bytes;
 use http::header::{
-    ACCEPT, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue,
+    ACCEPT, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, LOCATION,
     PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, STRICT_TRANSPORT_SECURITY, TE, TRAILER,
     TRANSFER_ENCODING, UPGRADE,
 };
@@ -103,8 +103,52 @@ impl Route {
 /// The routes of one HTTPS port: one for every host, or one per host name.
 pub enum Routes {
     All(Arc<Route>),
-    /// Keyed by host name in [`host`]'s normal form.
-    ByHost(HashMap<String, Arc<Route>>),
+    ByHost {
+        /// Keyed by host name in [`host`]'s normal form.
+        routes: HashMap<String, Arc<Route>>,
+        /// What to do with the hosts that aren't in `routes`.
+        unknown: Arc<UnknownHosts>,
+    },
+}
+
+/// Where requests for hosts no route serves are redirected, from the
+/// config's `unknown_hosts`.
+pub struct UnknownHosts {
+    /// Keyed by the domain a wildcard is for: `example.com` for
+    /// `*.example.com`.
+    urls: HashMap<String, HeaderValue>,
+    /// The hosts of those URLs. One of them arriving here as an unknown host
+    /// would be redirected to itself forever, so it isn't redirected.
+    targets: HashSet<String>,
+}
+
+impl UnknownHosts {
+    pub fn new(config: &BTreeMap<String, String>) -> UnknownHosts {
+        let urls = config.iter().map(|(pattern, url)| {
+            let parent = pattern.strip_prefix("*.").unwrap_or(pattern);
+            let url = HeaderValue::from_str(url).expect("config loading checked the URL");
+            (parent.to_string(), url)
+        });
+        let targets = config.values().filter_map(|url| {
+            let uri: Uri = url.parse().ok()?;
+            Some(host::from_request(uri.host()?))
+        });
+        UnknownHosts {
+            urls: urls.collect(),
+            targets: targets.collect(),
+        }
+    }
+
+    /// The URL to redirect a request for `host` to, if any. A wildcard covers
+    /// one label, as on a certificate.
+    fn url(&self, host: &str) -> Option<&HeaderValue> {
+        let host = host::from_request(host);
+        let (label, parent) = host.split_once('.')?;
+        if label.is_empty() || self.targets.contains(&host) {
+            return None;
+        }
+        self.urls.get(parent)
+    }
 }
 
 impl Routes {
@@ -114,7 +158,21 @@ impl Routes {
     fn select<B>(&self, req: &Request<B>) -> Option<&Arc<Route>> {
         match self {
             Routes::All(route) => Some(route),
-            Routes::ByHost(routes) => routes.get(&host::from_request(request_host(req)?)),
+            Routes::ByHost { routes, .. } => routes.get(&host::from_request(request_host(req)?)),
+        }
+    }
+
+    /// The answer to a request for a host no route serves: a redirect if
+    /// `unknown_hosts` has one for it, or 421.
+    fn answer_unknown<B>(&self, req: &Request<B>, html: bool) -> Response<Body> {
+        let host = request_host(req);
+        let url = match self {
+            Routes::All(_) => None,
+            Routes::ByHost { unknown, .. } => host.and_then(|h| unknown.url(h)),
+        };
+        match url {
+            Some(url) => redirect_unknown(url, html),
+            None => misdirected(host, html),
         }
     }
 }
@@ -147,8 +205,8 @@ pub struct Peer {
 /// Forwards one request to its route's upstream and returns its response, or
 /// an error page explaining what went wrong. `progress` is updated as the
 /// request moves; one that waits `client.idle` for its upstream with nothing
-/// moving is answered 504. A request for a host no route serves is answered
-/// 421.
+/// moving is answered 504. A request for a host no route serves is redirected
+/// if `unknown_hosts` covers it, and otherwise answered 421.
 pub async fn handle(
     routes: &Routes,
     req: Request<Incoming>,
@@ -160,7 +218,7 @@ pub async fn handle(
     let html = wants_html(req.headers());
     let request_id = request_id(req.headers());
     let Some(route) = routes.select(&req) else {
-        let mut resp = misdirected(request_host(&req), html);
+        let mut resp = routes.answer_unknown(&req, html);
         resp.headers_mut().insert(X_REQUEST_ID, request_id.clone());
         return pending.finish(resp, logger.clone(), &request_id, "ferry".into());
     };
@@ -621,6 +679,15 @@ fn misdirected(host: Option<&str>, html: bool) -> Response<Body> {
         None => "This address needs a host name in the request's Host header.".into(),
     };
     error_page(StatusCode::MISDIRECTED_REQUEST, &message, html)
+}
+
+/// Sends a request for a host this port doesn't serve to `url`. Temporary
+/// (302), because browsers remember a permanent redirect, and the name may
+/// get a site of its own later.
+fn redirect_unknown(url: &HeaderValue, html: bool) -> Response<Body> {
+    let mut resp = error_page(StatusCode::FOUND, "There's no site at this address.", html);
+    resp.headers_mut().insert(LOCATION, url.clone());
+    resp
 }
 
 fn busy(html: bool) -> Response<Body> {

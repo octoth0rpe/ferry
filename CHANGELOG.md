@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `[unknown_hosts]` in the config file redirects requests for subdomains
+  that no `[[proxy]]` entry names, such as a mistyped `wwww.example.com`,
+  to a URL you choose. Without it, they get 421 as before.
+
 ## 0.5.1 (2026-12-23)
 
 ### Added

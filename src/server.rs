@@ -26,7 +26,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::config::{AccessLog, Config};
 use crate::log::{AccessLogger, Pending};
-use crate::proxy::{self, Route, Routes, error_page};
+use crate::proxy::{self, Route, Routes, UnknownHosts, error_page};
 use crate::upstream::Body;
 use crate::{acme, ca, host, net, tls, trust};
 
@@ -126,6 +126,7 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
 
     // Listeners that share a port (each naming its hosts, which config
     // loading checked) become one socket with a route per host.
+    let unknown = Arc::new(UnknownHosts::new(&config.unknown_hosts));
     let mut ports: Vec<(ListenKey, String, Arc<rustls::ServerConfig>, Routes)> = Vec::new();
     for l in &config.listeners {
         let ck = l.cert_key(config).cloned();
@@ -197,16 +198,17 @@ pub fn build(config: &Config) -> Result<Plan, Vec<String>> {
         let route = Arc::new(route);
         let key = (l.mapping.bind, l.mapping.port);
         match ports.iter_mut().find(|(k, ..)| *k == key) {
-            Some((_, _, _, Routes::ByHost(routes))) => {
+            Some((_, _, _, Routes::ByHost { routes, .. })) => {
                 routes.extend(l.hosts.iter().map(|h| (h.clone(), route.clone())));
             }
             Some(_) => unreachable!("config loading lets only listeners with hosts share a port"),
             None => {
                 let routes = match l.hosts.is_empty() {
                     true => Routes::All(route),
-                    false => {
-                        Routes::ByHost(l.hosts.iter().map(|h| (h.clone(), route.clone())).collect())
-                    }
+                    false => Routes::ByHost {
+                        routes: l.hosts.iter().map(|h| (h.clone(), route.clone())).collect(),
+                        unknown: unknown.clone(),
+                    },
                 };
                 ports.push((key, l.mapping.listen_display(), server_config, routes));
             }

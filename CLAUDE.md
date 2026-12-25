@@ -34,7 +34,8 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
 - `host.rs`: host names for `hosts`: their normal form, a request's
   `Host` in it, and whether a certificate's names cover one. Listeners that
   share a port become one socket with a route per host (`proxy::Routes`),
-  chosen per request.
+  chosen per request. `proxy::UnknownHosts` redirects hosts no entry names,
+  from the config's `[unknown_hosts]`; the rest get 421.
 - `mapping.rs`: `LISTEN:UPSTREAM` parsing (`parse_listen`, `parse_upstream`
   are shared with the config file).
 - `config.rs`: `Config` (resolved), TOML loading with file:line errors,

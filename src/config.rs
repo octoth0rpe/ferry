@@ -4,6 +4,7 @@
 //! command-line arguments. CLI flags override file values; CLI mappings are
 //! added to the file's `[[proxy]]` entries.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,6 +40,9 @@ pub struct Config {
     pub redirect: bool,
     /// Where to write the process id, if anywhere.
     pub pid_file: Option<PathBuf>,
+    /// Where to redirect requests for hosts no listener names, by wildcard:
+    /// `*.example.com` to a URL. Other hosts get 421.
+    pub unknown_hosts: BTreeMap<String, String>,
     pub advanced: Advanced,
     /// Absolute path of the config file, if one was used.
     pub config_path: Option<PathBuf>,
@@ -160,6 +164,7 @@ impl Default for Config {
             max_body: None,
             redirect: true,
             pid_file: None,
+            unknown_hosts: BTreeMap::new(),
             advanced: Advanced::default(),
             config_path: None,
         }
@@ -392,6 +397,7 @@ impl Config {
             max_body: self.max_body.map(format_size),
             redirect: self.redirect,
             pid_file: self.pid_file.as_deref().map(path),
+            unknown_hosts: self.unknown_hosts.clone(),
             proxy: self
                 .listeners
                 .iter()
@@ -454,6 +460,8 @@ struct OutConfig {
     redirect: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pid_file: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    unknown_hosts: BTreeMap<String, String>,
     proxy: Vec<OutProxy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     advanced: Option<OutAdvanced>,
@@ -512,6 +520,7 @@ struct FileConfig {
     max_body: Option<Spanned<toml::Value>>,
     redirect: Option<bool>,
     pid_file: Option<String>,
+    unknown_hosts: Option<Spanned<BTreeMap<Spanned<String>, toml::Value>>>,
     #[serde(default)]
     proxy: Vec<Spanned<FileProxy>>,
     #[serde(default)]
@@ -657,6 +666,29 @@ fn load_file(path: &Path) -> Result<Config, Vec<String>> {
             max_body,
             hosts,
         });
+    }
+
+    if let Some(table) = file.unknown_hosts {
+        let span = table.span();
+        for (pattern, url) in table.into_inner() {
+            match parse_unknown_host(pattern.get_ref(), &url) {
+                Ok((name, _)) if config.unknown_hosts.contains_key(&name) => errors.push(format!(
+                    "{}: unknown_hosts: `{name}` is listed twice",
+                    at(pattern.span())
+                )),
+                Ok((name, url)) => {
+                    config.unknown_hosts.insert(name, url);
+                }
+                Err(e) => errors.push(format!("{}: unknown_hosts: {e}", at(pattern.span()))),
+            }
+        }
+        if errors.is_empty() && config.listeners.iter().all(|l| l.hosts.is_empty()) {
+            errors.push(format!(
+                "{}: unknown_hosts: has nothing to redirect, because no [[proxy]] entry names \
+                 its hosts, so every host is served; add `hosts` to an entry",
+                at(span)
+            ));
+        }
     }
 
     let adv = file.advanced;
@@ -912,6 +944,40 @@ fn parse_hosts(v: &toml::Value) -> Result<Vec<String>, String> {
         hosts.push(name);
     }
     Ok(hosts)
+}
+
+/// An `unknown_hosts` entry: a wildcard in normal form, and the URL to
+/// redirect to.
+fn parse_unknown_host(pattern: &str, url: &toml::Value) -> Result<(String, String), String> {
+    const EXAMPLE: &str = "e.g. \"*.example.com\" = \"https://www.example.com/\"";
+    let parent = pattern.strip_prefix("*.").ok_or_else(|| {
+        format!("`{pattern}`: expected a wildcard for a domain's subdomains, {EXAMPLE}")
+    })?;
+    let parent = host::parse(parent)?;
+    if parent.parse::<std::net::IpAddr>().is_ok() {
+        return Err(format!(
+            "`{pattern}`: an IP address has no subdomains; name a domain, {EXAMPLE}"
+        ));
+    }
+    let toml::Value::String(url) = url else {
+        return Err(format!(
+            "`{pattern}`: expected a URL in quotes, got {}; {EXAMPLE}",
+            url.type_str()
+        ));
+    };
+    // It's sent as a header, so ASCII only, which `Uri` alone doesn't insist on.
+    let valid = url.is_ascii()
+        && url.parse::<http::Uri>().is_ok_and(|u| {
+            matches!(u.scheme_str(), Some("https" | "http"))
+                && u.authority()
+                    .is_some_and(|a| !a.host().is_empty() && !a.as_str().contains('@'))
+        });
+    if !valid {
+        return Err(format!(
+            "`{pattern}`: `{url}` isn't a full URL to redirect to; {EXAMPLE}"
+        ));
+    }
+    Ok((format!("*.{parent}"), url.clone()))
 }
 
 fn value_str(v: &toml::Value) -> Result<String, String> {
@@ -1511,6 +1577,70 @@ idle_timeout = 30
     }
 
     #[test]
+    fn unknown_hosts_map_a_wildcard_to_a_url() {
+        let site = "[[proxy]]\nlisten = 443\nhosts = [\"www.a.com\"]\nupstream = 1\n";
+        let (_dir, c) = load_toml(
+            &format!("{site}[unknown_hosts]\n\"*.A.com.\" = \"https://www.a.com\"\n"),
+            &[],
+        );
+        let c = c.unwrap();
+        assert_eq!(c.unknown_hosts["*.a.com"], "https://www.a.com");
+        assert_eq!(c.unknown_hosts.len(), 1);
+
+        for (entry, says) in [
+            (
+                "\"a.com\" = \"https://b.com\"",
+                "`a.com`: expected a wildcard",
+            ),
+            ("\"*\" = \"https://b.com\"", "`*`: expected a wildcard"),
+            (
+                "\"*.*.com\" = \"https://b.com\"",
+                "`*.com`: wildcards aren't supported",
+            ),
+            (
+                "\"*.10.0.0.5\" = \"https://b.com\"",
+                "an IP address has no subdomains",
+            ),
+            ("\"*.a.com\" = 443", "expected a URL in quotes, got integer"),
+            (
+                "\"*.a.com\" = \"www.a.com\"",
+                "`www.a.com` isn't a full URL",
+            ),
+            (
+                "\"*.a.com\" = \"ftp://a.com/\"",
+                "`ftp://a.com/` isn't a full URL",
+            ),
+            (
+                "\"*.a.com\" = \"https://me@a.com/\"",
+                "`https://me@a.com/` isn't a full URL",
+            ),
+            ("\"*.a.com\" = \"https://b.com/café\"", "isn't a full URL"),
+            (
+                "\"*.a.com\" = \"https://b.com\"\n\"*.A.com\" = \"https://c.com\"",
+                "`*.a.com` is listed twice",
+            ),
+        ] {
+            let (_dir, r) = load_toml(&format!("{site}[unknown_hosts]\n{entry}\n"), &[]);
+            let e = r.unwrap_err();
+            assert_eq!(e.len(), 1, "{entry}: {e:?}");
+            assert!(e[0].contains(": unknown_hosts: "), "{entry}: {e:?}");
+            assert!(e[0].contains(says), "{entry}: {e:?}");
+        }
+
+        // An entry without `hosts` serves every host, so none is unknown.
+        let (_dir, r) = load_toml(
+            "[[proxy]]\nlisten = 443\nupstream = 1\n\
+             [unknown_hosts]\n\"*.a.com\" = \"https://a.com\"\n",
+            &[],
+        );
+        let e = r.unwrap_err();
+        assert!(
+            e[0].contains(":4: unknown_hosts: has nothing to redirect"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
     fn cert_without_key() {
         let (_dir, r) = load_toml(
             "cert = \"c.pem\"\n[[proxy]]\nlisten = 1\nupstream = 2\n",
@@ -1566,6 +1696,9 @@ listen = "8081/8444"
 hosts = ["c.example.com"]
 upstream = 7003
 
+[unknown_hosts]
+"*.Example.com" = "https://a.example.com/"
+
 [advanced]
 idle_timeout = "2m"
 max_connections = 500
@@ -1596,6 +1729,10 @@ acme_webroot = "acme"
         );
         assert!(
             printed.contains("hosts = [\"a.example.com\", \"b.example.com\"]"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("\"*.example.com\" = \"https://a.example.com/\""),
             "{printed}"
         );
         assert!(printed.contains("idle_timeout = \"2m\""), "{printed}");
