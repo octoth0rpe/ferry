@@ -19,7 +19,7 @@ ferry 5273:5173 -- npm run dev
 ```
 
 ```
-ferry 0.6.0
+ferry 0.6.1
   https://localhost:5273  →  http://localhost:5173
   https://192.168.1.20:5273
   cert: ferry local CA (~/Library/Application Support/ferry/ca.pem), SHA-256 03:0B:A0…EC:72:DA
@@ -76,10 +76,10 @@ x86_64; for arm64, replace `amd64` with `arm64`:
 
 ```sh
 cd /tmp
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry_0.6.0_amd64.deb
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/SHA256SUMS
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.1/ferry_0.6.1_amd64.deb
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./ferry_0.6.0_amd64.deb
+sudo apt install ./ferry_0.6.1_amd64.deb
 ```
 
 On RHEL 10 or a rebuild of it, such as AlmaLinux 10 or Rocky Linux 10,
@@ -87,10 +87,10 @@ install the `.rpm`. For arm64, replace `x86_64` with `aarch64`:
 
 ```sh
 cd /tmp
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry-0.6.0-1.x86_64.rpm
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/SHA256SUMS
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.1/ferry-0.6.1-1.x86_64.rpm
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo dnf install ./ferry-0.6.0-1.x86_64.rpm
+sudo dnf install ./ferry-0.6.1-1.x86_64.rpm
 ```
 
 `sha256sum` checks the download against the release's `SHA256SUMS`
