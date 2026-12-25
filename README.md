@@ -68,21 +68,34 @@ the QR codes do.
 
 ## Install
 
-On Debian 13 or Ubuntu 26.04 on arm64, install the package from the
-[latest release](https://github.com/octoth0rpe/ferry/releases/latest), for
-example:
+Each [release](https://github.com/octoth0rpe/ferry/releases/latest) has
+packages for x86_64 and arm64.
+
+On Debian 13 or Ubuntu 26.04, install the `.deb`. This is the one for
+x86_64; for arm64, replace `amd64` with `arm64`:
 
 ```sh
 cd /tmp
-curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry_0.6.0_arm64.deb
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry_0.6.0_amd64.deb
 curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./ferry_0.6.0_arm64.deb
+sudo apt install ./ferry_0.6.0_amd64.deb
+```
+
+On RHEL 10 or a rebuild of it, such as AlmaLinux 10 or Rocky Linux 10,
+install the `.rpm`. For arm64, replace `x86_64` with `aarch64`:
+
+```sh
+cd /tmp
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/ferry-0.6.0-1.x86_64.rpm
+curl -LO https://github.com/octoth0rpe/ferry/releases/download/v0.6.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sudo dnf install ./ferry-0.6.0-1.x86_64.rpm
 ```
 
 `sha256sum` checks the download against the release's `SHA256SUMS`
-first, so a download that went wrong fails there and not in apt. It
-installs `/usr/bin/ferry` and the man page.
+first, so a download that went wrong fails there and not in the package
+manager. Each package installs `/usr/bin/ferry` and the man page.
 
 Everywhere else, build from source, with Rust 1.88 or newer and a C compiler (for aws-lc, the
 cryptography library):

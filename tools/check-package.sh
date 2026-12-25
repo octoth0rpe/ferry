@@ -1,25 +1,44 @@
 #!/bin/sh
-# Installs a ferry package and sends requests through it, on a system that
-# has never had ferry: a fresh container, as root. It installs packages,
-# so don't run it on a machine you keep.
+# Installs a ferry package, a .deb with apt or an .rpm with dnf, and
+# sends requests through it, on a system that has never had ferry: a
+# fresh container, as root. It installs packages, so don't run it on a
+# machine you keep.
 #
-#   tools/check-deb.sh dist/ferry_0.5.0_arm64.deb
+#   tools/check-package.sh dist/ferry_0.5.0_arm64.deb
+#   tools/check-package.sh dist/ferry-0.5.0-1.aarch64.rpm
 set -eu
 
 if [ $# -ne 1 ]; then
-    echo "usage: tools/check-deb.sh PACKAGE.deb" >&2
+    echo "usage: tools/check-package.sh PACKAGE.deb|PACKAGE.rpm" >&2
     exit 2
 fi
-# apt takes a path only when it has a `/` in it.
-deb=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+# apt and dnf take a path only when it has a `/` in it.
+package=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install --yes "$deb"
-ferry --version
-# For this check, after the package, so the package is shown to install
-# and start without them.
-apt-get install --yes --no-install-recommends curl openssl python3
+# The tools this check needs go in after the package, so the package is
+# shown to install and start without them.
+case "$package" in
+    *.deb)
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update
+        apt-get install --yes "$package"
+        ferry --version
+        apt-get install --yes --no-install-recommends curl openssl python3
+        remove() { apt-get remove --yes ferry; }
+        ;;
+    *.rpm)
+        dnf install --assumeyes "$package"
+        ferry --version
+        dnf install --assumeyes openssl python3
+        # The image's curl-minimal is enough.
+        command -v curl >/dev/null || dnf install --assumeyes curl
+        remove() { dnf remove --assumeyes ferry; }
+        ;;
+    *)
+        echo "check-package: $1 is neither a .deb nor an .rpm" >&2
+        exit 2
+        ;;
+esac
 
 work=$(mktemp -d)
 app=
@@ -33,7 +52,7 @@ stop() {
 }
 trap stop EXIT
 fail() {
-    echo "check-deb: $1; ferry's log:" >&2
+    echo "check-package: $1; ferry's log:" >&2
     cat "$work/log" >&2
     exit 1
 }
@@ -85,9 +104,9 @@ kill "$proxy"
 wait "$proxy" || fail "ferry didn't stop cleanly"
 proxy=
 
-apt-get remove --yes ferry
+remove
 if [ -e /usr/bin/ferry ]; then
-    echo "check-deb: ferry is still there after the package was removed" >&2
+    echo "check-package: ferry is still there after the package was removed" >&2
     exit 1
 fi
-echo "check-deb: installed, served HTTPS, redirected, answered a challenge, and removed"
+echo "check-package: installed, served HTTPS, redirected, answered a challenge, and removed"

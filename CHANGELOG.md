@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Packages for x86_64, and `.rpm` packages for RHEL 10 and its rebuilds,
+  such as AlmaLinux 10 and Rocky Linux 10. Each release now has a `.deb`
+  and an `.rpm`, for x86_64 and for arm64.
+
 ## 0.6.0 (2026-12-25)
 
 ### Added
