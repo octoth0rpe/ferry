@@ -18,9 +18,16 @@ concurrency:
 
 jobs:
   test:
-    name: Test on Linux arm64
-    runs-on: ubuntu-26.04-arm
+    name: Test on Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      # A failure on one says nothing about the other.
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-26.04 }
+          - { arch: arm64, runner: ubuntu-26.04-arm }
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always

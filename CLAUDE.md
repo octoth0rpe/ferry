@@ -137,7 +137,7 @@ enable it once per clone with `git config core.hooksPath .githooks` (needs
   (`remote.github.push`); never push `--tags` there. Publishing to `github`
   is the user's call, so ask first.
 - GitHub Actions run on the `github` remote: `test.yml` runs the tests and
-  clippy on Linux at each push to `main`, so push `main` there and see it
+  clippy on Linux, on x86_64 and arm64, at each push to `main`, so push `main` there and see it
   pass before tagging a release. `gh workflow run package.yml --ref vX.Y.Z`
   builds a `.deb` and an `.rpm` for x86_64 and for arm64
   (`tools/build-deb.sh`, `tools/build-rpm.sh`), installs each on every
