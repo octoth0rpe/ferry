@@ -8,6 +8,15 @@
   such as AlmaLinux 10 and Rocky Linux 10. Each release now has a `.deb`
   and an `.rpm`, for x86_64 and for arm64.
 
+### Changed
+
+- ferry chooses the strongest key exchange that a client supports:
+  post-quantum first, then P-384, then the others. Before, the client's
+  own order decided. A client that supports P-384 but expects X25519 may
+  need one more round trip to connect.
+- Updated the dependencies, including the TLS and HTTP libraries (rustls,
+  aws-lc-rs, and hyper).
+
 ## 0.6.0 (2026-12-25)
 
 ### Added

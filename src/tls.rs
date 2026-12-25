@@ -46,8 +46,10 @@ pub fn expiry(path: &Path, not_after: i64, now: i64) -> Result<Option<String>, S
     }
 }
 
-/// aws-lc-rs with every post-quantum group ferry can offer. Clients choose
-/// the group: browsers use X25519MLKEM768, and clients that ask for pure
+/// aws-lc-rs with every post-quantum group ferry can offer. rustls
+/// picks the strongest group that the client supports: post-quantum first,
+/// then P-384, then the others, and the client's own order decides between
+/// equals. Browsers get X25519MLKEM768, and clients that ask for pure
 /// ML-KEM-1024 (CNSA 2.0) get it. Everyone else falls back to classical
 /// ECDHE, so older clients still connect.
 pub fn provider() -> Arc<CryptoProvider> {

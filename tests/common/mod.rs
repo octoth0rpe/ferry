@@ -482,14 +482,14 @@ pub fn tls_config(alpn: &[&[u8]]) -> rustls::ClientConfig {
     config
 }
 
-/// A client that offers only `group` and only `version`, to check what a
+/// A client that offers only `groups`, in that order, and only `version`, to check what a
 /// particular kind of client negotiates.
 pub fn tls_config_offering(
-    group: &'static dyn rustls::crypto::SupportedKxGroup,
+    groups: &[&'static dyn rustls::crypto::SupportedKxGroup],
     version: &'static rustls::SupportedProtocolVersion,
 ) -> rustls::ClientConfig {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![group];
+    provider.kx_groups = groups.to_vec();
     rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[version])
         .unwrap()
